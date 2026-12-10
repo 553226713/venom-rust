@@ -8,10 +8,20 @@
 
 ## 本地参考仓库
 
-`resource/ghost-arcade` 和 `resource/splash` 是本地参考仓库，已加入 `.gitignore`。如果其中一个目录缺失且任务需要使用它，请从项目根目录执行对应命令自行下载。
+以下项目是本地参考仓库，均已加入 `.gitignore`。如果目录缺失且任务需要使用它，请从项目根目录执行对应命令自行下载。
+
+- Ghost Arcade 和 Splash 用于参考演出编排、媒体渲染、多屏输出和投影校准。
+- ScreenTinker 用于参考内容下发和视频墙同步流程。
+- Syncthing 和 iroh-blobs 用于参考目录同步、按内容哈希传输和素材校验。
+- GStreamer 和 SGCT 用于参考跨机器媒体时钟、集群渲染和硬件帧锁。
 
 ```bash
 mkdir -p resource
 git clone https://github.com/riskcapital/ghost-arcade.git resource/ghost-arcade
 git clone https://gitlab.com/splashmapper/splash.git resource/splash
+git clone --depth 1 https://github.com/screentinker/screentinker.git resource/screentinker
+git clone --depth 1 https://github.com/syncthing/syncthing.git resource/syncthing
+git clone --depth 1 https://github.com/n0-computer/iroh-blobs.git resource/iroh-blobs
+git clone --depth 1 https://gitlab.freedesktop.org/gstreamer/gstreamer.git resource/gstreamer
+git clone --depth 1 https://github.com/sgct/sgct.git resource/sgct
 ```
