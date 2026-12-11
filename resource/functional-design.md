@@ -1,0 +1,244 @@
+# Venom 详细功能设计
+
+本设计面向展厅固定安装，拼接投影、长时间循环播出和无人值守恢复属于正式交付范围。Windows 和 Linux 使用同一节目格式，各自支持编辑、发布、校准和播出。同一场馆默认统一使用一种操作系统，Windows 与 Linux 分别验收，节目归档可迁移并重新绑定场馆设备。实施顺序及已有验证见[工作计划](work-plan.md)。
+
+## 参考源码审查
+
+基线为 Ghost Arcade `2f1f70a` 和 Splash `7e6d9fa`。从界面和对象注册入口分别追踪到状态、运行层、渲染及设备，再用发布说明和集成用例交叉核对。下表的发布范围是 Venom 的规划。按场景验收的能力需先确认设备及版本，源码中的可选能力仍待运行验证。
+
+| 功能面 | 源码行为与依赖 | Venom 的设计落点 |
+| --- | --- | --- |
+| 工程、素材和场馆 | Ghost Arcade 的资产注册表记录持久引用及缺失素材，App 能恢复自动保存。Splash 将完整本机配置与可移植的项目对象及连接分别保存，能从配置复制校准。 [资产注册](ghost-arcade/src/lib/storage/assetRegistry.ts) · [自动保存](ghost-arcade/src/lib/storage/autosaveStore.ts) · [Splash World](splash/src/core/world.cpp) · [配置菜单](splash/src/controller/controller_gui.cpp) | 节目引用场馆配置；设备绑定、校准及个人工作区配置各自保存。移机时可重新绑定设备和重新链接素材。 |
+| 时间线、分组和预设 | Ghost Arcade 通过节目状态组织内容层、组、预设、音频、控制和区段，支持片段编辑、控制曲线和实时记录关键帧。 [时间线](ghost-arcade/src/lib/stores/showTimeline.ts) · [轨道求值](ghost-arcade/src/lib/show/tracks/showTrackEval.ts) · [操作说明](ghost-arcade/docs/releases/v2.2.0.md#the-timeline) | 发布范围覆盖素材轨、分组、基础淡变及关键帧、Marker 和控制 Cue。Live Key、节拍编排和自动生成节目按场景确认。 |
+| 解码、预热和编解码器 | Ghost Arcade 将片段预热交给源会话和原生渲染，Win/macOS 原生后端与 FFmpeg 回退分开；Splash 的 FFmpeg 对象走音视频解码，HAP 有压缩纹理路径。 [预热](ghost-arcade/src/lib/show/tracks/showPreloader.ts) · [原生源会话](ghost-arcade/native-renderer/src/source_ingest/video_sessions.rs) · [Splash FFmpeg](splash/src/image/image_ffmpeg.cpp) | 保留现有 FFmpeg 与帧缓存，补齐元数据、预载与并发压力指标。HAP、透明视频及硬解按目标机器和编码格式单独验收。 |
+| 播放列表和 Cue | Ghost Arcade 将 Cue、预设、GO 与接管接入共用动作层。Splash Queue 支持条目起止、循环、暂停、跳转和跟随主时钟。 [Show 运行](ghost-arcade/src/lib/show/showControlRuntime.ts) · [Splash 队列](splash/src/image/queue.cpp) | 发布范围覆盖 Cue 待命、自动跟随、循环、跳转、黑场、输出状态与安全停止。接管与归还属于需要单独验收的现场行为。 |
+| 合成、滤镜和生成内容 | Ghost Arcade 原生合成器组织 GPU 层与栅格合成。Splash 的对象工厂注册图像序列、纹理、RGB 曲线、黑位及自定义 GLSL 滤镜。 [原生合成器](ghost-arcade/native-renderer/src/compositor/mod.rs) · [Splash 对象注册](splash/src/core/factory.cpp) | 先按层实现媒体合成、裁切、透明度、遮罩和基础颜色处理。图像序列、文本、着色器编辑、交互视觉和 VJ 双 Deck 按项目确认。 |
+| 音频路由和时钟 | Ghost Arcade 有片段音频总线和设备选择，Splash 有本机音频引擎，也可为 LTC 提供输入。 [音频总线](ghost-arcade/src/lib/audio/clipAudioBus.ts) · [音频设备](ghost-arcade/src/lib/audio/audioOutputDevice.ts) · [Splash 音频引擎](splash/src/sound/sound_engine.cpp) | 在当前单节点选声基础上增加独立音轨、总线、设备和声道映射、仪表及延时。长节目的持续播放和跳转需覆盖整轨预载限制。 |
+| 主画面与独立多输出 | Ghost Arcade 先渲染主画面，多路 Screen 各自采样并按显示设备呈现。Splash 的 Scene 按对象优先级更新与渲染，再向各窗口交换缓冲。 [多屏重构](ghost-arcade/docs/releases/v2.2.2.md#multi-screen-rebuilt) · [输出呈现](ghost-arcade/native-renderer/src/output_present.rs) · [Splash Scene](splash/src/core/scene.cpp) | 预览和物理输出共享合成结果。裁剪、刷新率、校准、掉帧和故障状态按输出管理，单路异常要隔离。 |
+| 现场输入和网络视频 | Ghost Arcade 的 NDI 桥接区分接收、发送、构建及运行库；同机共享有 Spout 等路线。Splash 注册 V4L2、OpenCV、NDI、Sh4lt、shmdata 与相应输出，部分路径受编译开关约束。 [NDI 说明](ghost-arcade/docs/ndi-setup.md) · [媒体源入口](ghost-arcade/native-renderer/src/source_ingest/media_sources.rs) · [Splash 对象注册](splash/src/core/factory.cpp) | 定义独立输入和输出适配器。采集卡、NDI、Spout 与共享内存分别按平台、SDK、延迟和掉线恢复验收。 |
+| 平面变形、重叠和校色 | Ghost Arcade 的双投影工作流分别保存源取样、目标四角和共享融合。Splash 有网格控件、黑位处理、融合与相机辅助校色。 [双投影流程](ghost-arcade/docs/TWO-PROJECTOR-CALIBRATION.md) · [Splash 黑位](splash/src/graphics/filter_black_level.cpp) · [Splash 校色](splash/src/controller/colorcalibrator.cpp) | 平面发布范围包括四角、网格、融合、遮罩、校色和恢复。测试图使用网格及黑、灰、白阶，并测量重叠区。自动校准按相机及投影设备确认。 |
+| 3D、UV 和穹顶 | Ghost Arcade 有舞台 3D、投影模拟和穹顶路径。Splash 由虚拟投影机、OBJ/UV、网格、可见性和融合组织曲面，并提供 Blender 工作流。 [投影模拟](ghost-arcade/src/lib/components/ProjectionSimulatorPanel.svelte) · [穹顶输出](ghost-arcade/native-renderer/src/outputs/dome.rs) · [Splash 相机](splash/src/graphics/camera.cpp) · [UV 控制器](splash/src/controller/controller_texcoord.cpp) · [Blender 导出](splash/addons/blender/splash/operators.py) | 依赖可保存的多输出和 2D 投影基线。给 3D 资产、投影机坐标、UV、重投影误差单独测试，按产品支持范围安排。 |
+| 外部控制和追时码 | Ghost Arcade 有 OSC 双向反馈、MIDI、Art-Net/sACN 和 LTC/MTC 跟随。Splash 有 OSC、可查对象与设置的 WebSocket 接口，以及 LTC 主时钟。 [OSC](ghost-arcade/docs/osc.md) · [Art-Net/sACN](ghost-arcade/docs/releases/v2.0.13.md) · [追时源码](ghost-arcade/src/lib/show/timecode/timecodeChase.ts) · [Splash WebSocket](splash/src/controller/controller_websocket.cpp) · [Splash LTC](splash/src/sound/ltcclock.cpp) | 从统一播控命令接入 OSC 和状态反馈，再验证外部时码锁定、丢失与回切。MIDI、灯光协议、远程控制按场景纳入支持矩阵。 |
+| 无人值守、设备和诊断 | Ghost Arcade 的安装模式保存播放锚点并用心跳支持本机恢复，另有排程和 PJLink；Splash 的性能图、日志与对象图对设备和渲染提供可见性。 [安装模式运行](ghost-arcade/src/lib/install/installRuntime.ts) · [投影机控制](ghost-arcade/src/lib/show/projectors.ts) · [原生进程监督](ghost-arcade/src/lib/sync/nativeCoreSupervisor.ts) · [Splash GUI](splash/src/controller/controller_gui.cpp) | 展厅运行支持开机恢复、连续循环、异常告警、日志导出和手动接管。按场馆需求启用营业时段排程、投影机控制和其他外设联动。 |
+| 录制、离线导出和质量回归 | Ghost Arcade 将实时录制与离线导出分开，长时测试用固定种子、动作回放和 GPU／内存检查。Splash 有几何校准、色彩校准和项目加载用例。 [离线渲染](ghost-arcade/src/lib/recording/offlineRender.ts) · [长时测试](ghost-arcade/docs/SOAK-TESTING.md) · [Splash 几何测试](splash/tests/integration_tests/test_cases/test_geometric_calibrator.py) · [Splash 工程测试](splash/tests/integration_tests/test_cases/test_project.py) | 正式发布要求可复现长测、故障注入和性能证据。录制与离线导出是否交付按场景确认，各自验收帧数、音画与实时输出影响。 |
+
+**两处源码边界**。Ghost Arcade 的 `DirectorClient` 是 AI 助手客户端，节目由 `showControlRuntime` 和安装模式运行。Splash 的 World/Scene 组织本机多进程，`World::addScene` 当前明确报告远端 Scene 尚未实现。Venom 的跨机器发布、素材就绪、会话恢复和物理同步仍按 WATCHOUT 工作流验证。 [Ghost Arcade Director 客户端](ghost-arcade/src/lib/director/DirectorClient.ts) · [Splash World](splash/src/core/world.cpp) · [WATCHOUT 服务架构](https://docs.dataton.com/watchout-7/.architecture.html)
+
+## 内核算法与验证
+
+内核分析以两份固定版本的源码为依据。优先分析会影响时间、像素、音频和故障恢复的算法。先在纯求值层和离屏渲染验证，再用同一份数据进入预览、Runner 与现场设备。下表的用例是 Venom 的设计验收输入。
+
+| 算法与实施阶段 | 参考实现原理 | Venom 的实现与验证 |
+| --- | --- | --- |
+| **时间线与关键帧** · 里程碑 3 | Ghost Arcade 在有序且互不重叠的片段上二分找当前片段；源时间为入点加相对时间乘播放速率，再处理循环或末帧保持。交叉淡变独立计算以切点为中心的过渡窗，返回两个片段和进度。数值关键帧找相邻点后用缓动插值，布尔值按段取值。 [片段求值](ghost-arcade/src/lib/show/tracks/showTrackEval.ts) · [关键帧](ghost-arcade/src/lib/keyframes/easing.ts) | 共用无界面的求值器。用整数节目帧与有理帧率映射到媒体时间基，末帧保持取实际有效帧。保留显式双片段过渡，转场窗由 Venom 的编辑模型决定。用相邻片段 `[0,100)`、`[100,160)` 验证第 99、100 帧归属，再检查转场起点、中点、终点、循环接缝及快进后任意时刻的结果。 |
+| **解码选帧与异步预取** · 里程碑 3–4 | Splash 的 FFmpeg 路径从流的时间基和最佳估算 PTS 取得帧时间。Ghost Arcade 的预览预取用源、规格与时间桶索引，限制并行数和字节，收到结果时核对最新请求与截止时间。 [Splash 解码](splash/src/image/image_ffmpeg.cpp) · [Ghost Arcade 预取](ghost-arcade/native-renderer/src/source_ingest/prefetch.rs) | 基于现有 FFmpeg、从关键帧 seek 和按 PTS 取帧，增加素材版本、请求代次与预热期限。以显示时间戳选帧，测试可变帧率、B 帧、连续两次反向跳转和缺帧。模拟第一笔请求晚于第二笔完成，确认旧帧无法进入当前输出。压力测试记录内存峰值和错过截止时间次数。 [Venom 帧缓存](../src/media/frame_buffer.rs) · [Venom 解码](../src/media/native_decoder.rs) |
+| **主画面共享与多屏呈现** · 里程碑 4 | Ghost Arcade 将主画面合成结果提供给各屏采样，按屏记录取缓冲和呈现时序。可共享的主画面变形先执行一次，再由各屏采样；需要额外坐标或特殊投影路径的模式有独立处理。 [多屏实现说明](ghost-arcade/docs/releases/v2.2.2.md#multi-screen-rebuilt) · [主变形](ghost-arcade/native-renderer/src/outputs/master_warp.rs) · [呈现统计](ghost-arcade/native-renderer/src/present_pacing.rs) | 同一节目帧共享合成纹理，每个显示器按自身节奏采样。用不同刷新率测试帧号、每输出错过的截止时间与 GPU 开销，再让单路暂停或取缓冲变慢，观察其他路是否维持节奏。物理同步通过录像或支持帧锁的设备实测。 |
+| **平面四角校准** · 里程碑 6 | Ghost Arcade 以带主元的消元求解逆单应矩阵，拒绝交叉、凹陷或退化四边形。着色器将输出像素变回源图坐标，做齐次除法和边界检查。 [矩阵求解](ghost-arcade/src/lib/output/projectorCalibration.ts) · [着色器](ghost-arcade/native-renderer/src/heartbeat.wgsl) | 将源裁切、屏幕目标四角、共享融合区域分别保存。四角按左上、右上、右下、左下排列；用单位方形及目标梯形 `(0,0) (1,0) (0.8,1) (0.2,1)` 测试，目标坐标 `(0.5,0.625)` 应回采源中心。增加自交、共线、近奇异与非有限输入，确认已生效的校准继续可用。 |
+| **网格变形** · 里程碑 6 | Ghost Arcade 将网格单元正向细分为 GPU 三角形，支持双线性和由四条边界曲线构成的 Coons 曲面；Splash 用两个方向的 Bernstein 基函数在 Bézier 曲面上采样并三角化。 [主网格](ghost-arcade/native-renderer/src/outputs/master_warp.rs) · [Splash 曲面网格](splash/src/mesh/mesh_bezierpatch.cpp) | 首版采用分块双线性和共享网格边，拒绝折叠或翻转的单元。用棋盘格和控制点测试接缝、空洞及 UV 对齐，记录双路 4K 的帧时。用测得的几何误差和帧预算决定是否加入局部曲线细分。 |
+| **平面重叠融合** · 里程碑 6 | Ghost Arcade 在共享的合成坐标中对带状边界插值，从当前位置算两侧互补权重 `w`、`1-w`，再按投影响应调整曲线。两路通过同一融合带参数得到各自的裁切区域。 [融合带配对](ghost-arcade/src/lib/output/projectorCalibration.ts) · [融合着色器](ghost-arcade/native-renderer/src/heartbeat.wgsl) | 先做共享坐标下的双投影融合，在线性光空间分配亮度预算，并在设备校准环节补偿响应。测试直边、斜边和裁切后权重互补。用网格和黑、灰、白阶分别检查几何重合、亮度接缝和设备的残余黑位。 |
+| **曲面遮挡与几何标定** · 依赖里程碑 6 的 2D 基线 | Splash 将三角形 ID 渲染到离屏缓冲求可见性，沿投影视锥细分网格，累积各投影机对可见区域的贡献。相机标定用 Nelder–Mead 优化投影参数及位姿，以控制点的像素重投影误差为主要代价。 [融合控制器](splash/src/controller/controller_blender.cpp) · [相机与代价函数](splash/src/graphics/camera.cpp) | 按项目需求加入带 UV 的场景网格、虚拟投影机与标定采点。用已知位姿生成控制点并留出独立验证点，再用遮挡网格与退化点布局，核对可见性、标定失败提示和像素误差。 |
+| **测量驱动的校色** · 基础校色完成后按设备纳入 | Splash 测色阶得到 RGB 响应曲线，按测量值排序、归一化并去掉过近点，用 Akima 或线性插值生成逆查找表。其校色还估计 RGB 串扰矩阵并计算逆矩阵。 [校色流程](splash/src/controller/colorcalibrator.cpp) | 先实现可保存的手动校色。需要自动校色时，在可控曝光的测量链路上建立单调逆 LUT，验证少样本、噪声、饱和处理和矩阵病态情况。用独立灰阶与色块测量校正后残差，在实机上同时记录非重叠区和重叠区。 |
+| **循环相位与外部时码** · 里程碑 7–8 | Ghost Arcade 以取模得到跨循环接缝的最短相位误差，小幅限速修正播放进度；外部时码跟随另有锁定、短时续跑和丢失状态。Splash 通过 libltc 从音频提取 LTC 标签。 [循环相位](ghost-arcade/native-renderer/src/video_phase.rs) · [时码状态](ghost-arcade/src/lib/show/timecode/timecodeChase.ts) · [Splash LTC](splash/src/sound/ltcclock.cpp) | Runner 先用现有的往返时钟采样和计划生效时刻建立节目时间。相位修正作为媒体层策略单独验证。用 10 秒循环的目标 `0.01 s` 与当前 `9.99 s` 检查误差为 `+0.02 s`，再注入持续漂移、抖动、时码丢失和重获，分别记录节目时钟偏差、媒体帧误差与音画误差。 [Venom 时钟采样](../src/runner/clock_sample.rs) · [Venom 播放时钟](../src/playback/transport.rs) |
+
+同一台电脑可用离屏渲染、两路虚拟输出和两个 Runner 验证时间、图形和协议逻辑。跨设备扫描同步、实机亮度和颜色，以及独立显示输出在 GPU 压力下的表现，仍需对应硬件的实测记录。跨机命令同步与素材就绪沿用[发布、同步与恢复](#5-发布同步与恢复)的验收。
+
+## 1. 层级与职责
+
+| 层级 | 模块与职责 | 依赖与输出 |
+| --- | --- | --- |
+| 应用界面 | `src/ui` 使用 egui/eframe，按编辑、播控、校准组织 Producer。Runner 窗口和音频设备接入作为输出入口。 | 发出命令并显示状态。编辑、预览、实时播出各有明确的状态来源。 |
+| 应用服务 | Producer 管理草稿、撤销和预览。Director 管理发布版本、节点、Cue 调度和日志。Asset Manager 管理素材检查、清单和分发。Runner 管理预载、执行及输出回报。 | 服务使用模型和播放核心，通过 `src/protocol` 交换节目版本、控制命令与状态。 |
+| 节目与求值 | `src/model` 保存节目、时间线、层、Cue、舞台和输出配置。`src/playback` 管理时间和状态，按时间计算当前应呈现的媒体与参数。 | 输入是节目、时间及控制状态，输出为可测试的帧和事件描述。Producer 舞台预览与 Runner 共用。 |
+| 媒体、渲染与设备 | `src/media` 负责 FFmpeg 和图片解码。合成将素材按层组合，输出模块将舞台内容送到本机显示与音频设备。校准提供物理输出级变形与融合。 | 接收帧描述、媒体帧和设备参数，输出 GPU 帧、音频和诊断数据。平台实现集中在设备适配层。 |
+| 基础设施 | 工程文件与归档、按哈希缓存、网络传输、安装打包和日志。 | 通过稳定接口为服务和本机输出提供读写、时钟和传输。 |
+
+执行顺序为 **节目快照 → 时间线求值 → 取得媒体帧 → 合成舞台 → 切片到逻辑屏 → 校准与物理输出**。同步控制通道携带节目版本、命令和状态，素材传输独立按清单进行。模型与求值可以无图形界面地测试。共享求值和原生渲染分工参考 Ghost Arcade，合成与设备适配的分层参考 Splash。 [Ghost Arcade 渲染架构](ghost-arcade/README.md#architecture) · [Splash 图形接口](splash/docs/graphics_apis.md)
+
+## 2. 节目文件与时间线
+
+| 数据 | 内容与规则 |
+| --- | --- |
+| 节目文件 | 保存格式版本、节目 ID、时间基准、时间线、舞台、逻辑设备和素材引用。保存采用临时文件加替换，保留可恢复的自动保存与备份。归档包含素材和场馆配置，迁移后校验素材并支持重新链接。 |
+| 素材 | 稳定素材 ID 关联名称、媒体元数据和内容 SHA-256。素材内容更新产生新哈希，原发布版本仍可引用原内容。导入检查格式与可读性，缺失项能定位到 Cue。 |
+| 时间线与层 | 每条时间线由有顺序的层组成，媒体 Cue 带稳定 ID、起止帧、源入点和输出目标。持续时间使用起点包含、终点排除的区间。显示标签可用时码，计算使用整数帧和有理数帧率。 |
+| Cue 与参数 | 媒体 Cue 表达内容，Marker 提供定位，控制 Cue 表达播放、暂停或跳转等动作。位置、缩放、透明度及音量关键帧按时间求值。跨层叠放顺序明确，同轨交叉淡变需要有效的重叠区。 |
+| 舞台与设备 | 逻辑显示保存画布坐标、尺寸、分辨率及方向，绑定保存 Runner、物理输出与音频路由。校准参数关联逻辑输出，迁移机器后可重新绑定实际设备。 |
+| 发布快照 | Producer 提交一份不可变节目快照和素材清单。Director 持有当前发布版本与待发布版本。编辑草稿、撤销和预览都发生在 Producer。 |
+
+跳转会重新求值目标时间点的画面、音频及参数。正常播放按时间跨越触发控制 Cue；拖动预览和重连追帧恢复连续状态，不重复触发已执行的控制 Cue。同一个 Cue 在单次播放会话中的触发记录由 Director 维护，范围包括重连和重复消息。关键用例包括 Cue 边界、分数帧率、重叠淡变、暂停时跳转和保存重开。 [Ghost Arcade 时间线状态](ghost-arcade/src/lib/stores/showTimeline.ts) · [轨道求值](ghost-arcade/src/lib/show/tracks/showTrackEval.ts)
+
+### 项目首页与界面语言
+
+Producer 启动无指定文件时显示项目首页。成功打开或创建的项目按最近使用顺序记录，点击项目条目可直接打开。移除操作只更新本机最近项目列表。**Project → Home** 可从编辑器返回首页，未保存修改沿用保存确认流程。
+
+**Project → Settings → General** 可即时切换简体中文和英文，重启后恢复上次选择。首次启动按系统区域设置选语言，其他区域默认使用英文。语言和历史项目保存在本机配置中。Linux 使用 XDG 配置目录，Windows 使用 AppData 目录。项目名称、素材名称及路径随用户数据保留，系统原生文件选择器和底层诊断由各自组件提供。
+
+应用共享 `src/localization`，中英文界面以英文原文作为词库键，简体中文独立维护。动态文字使用命名参数插入项目名称、帧数等值，缺少翻译时回退到英文。桌面版随程序内置简体中文字体子集。新增语言时需要加入语言选项、词库和所需字体，并实测首页、编辑器和播控。
+
+## 3. 三个工作区
+
+| 工作区 | 布局与操作 | 状态反馈 |
+| --- | --- | --- |
+| 编辑 | 中间为舞台预览，下方为时间线，素材库和属性面板分别靠两侧。素材可拖至舞台或时间线。点选 Cue 可编辑位置、缩放、源入点、时长与淡变。时间线支持移动、裁剪、拆分、对齐、缩放和撤销重做。 | 播放头驱动预览和属性。无素材、素材缺失、时间冲突和未保存状态可定位并处理。 |
+| 播控 | 主区域显示 Cue 列表与当前、待执行 Cue，常用 GO、返回、暂停、跳转、停止、重置和黑场集中放置。节点面板显示输出设备、在线状态、节目版本和就绪状态。 | 命令显示待执行、执行中、成功或具体失败原因。黑场作为独立输出状态，解除后恢复当前应有的节目画面。停止的行为与 Cue 重置明确。 |
+| 校准 | 左侧选择输出和测试图，中间编辑四角或网格控制点，右侧调整融合与色彩。可查看实际输出、统计和日志。 | 预览显示选中屏与重叠区，保存校准后可恢复。设备缺失、配置无效或应用失败时指出具体输出。 |
+
+编辑和播控参考 Ghost Arcade 的时间线、Inspector、Media 与 Perform。校准参考 Splash 的 Viewport、Projections、Warps、Statistics 和 Logs。 [Ghost Arcade 界面与 Perform](ghost-arcade/docs/releases/v2.2.0.md#perform) · [Splash 面板入口](splash/src/controller/controller_gui.cpp) · [Splash 变形控件](splash/src/controller/widget/widget_warp.cpp)
+
+### Producer Ribbon 菜单
+
+Ribbon 首行显示节目文件、未保存状态和标签。第二行按功能分组排列命令。标签切换只改变命令区，保留当前节目、播放头和舞台视图。能完成实际操作的命令随里程碑进入界面，有前置条件的命令随节目、选择和节点状态启用。
+
+| 标签 | 功能组与命令 | 当前实现与交付顺序 |
+| --- | --- | --- |
+| **Project 项目** | 文件组包含新建、打开、最近项目、保存、另存为和归档。检查组包含素材与节目校验、缺失素材处理。首选项组包含设置，按常规和舞台画布分类。发布组负责选择目标和提交版本。 | 已接新建、打开、保存、校验；归档与发布随素材清单和节点就绪流程接入。 |
+| **Edit 编排** | 素材组包含导入与素材库；轨道组包含添加轨道、拖入素材、移动、裁剪、删除、拆分、淡变；播放头组包含首帧、前一帧、后一帧、末帧及时间定位。 | 已接新建轨道、拖入指定轨道和帧位、删除 Cue、同轨移动、两端裁剪、分割、撤销、重做和逐帧定位。选中 Cue 后可在 Inspector 精确设置起点、时长和素材入点。 |
+| **Playback 播控** | 预演组包含预览播放、暂停与停止；现场组包含待命、GO、返回、黑场；状态区显示正在播出的版本、Cue 和节点就绪。 | 已接舞台预览、分段编辑与本机 Live 播控。Live 显示就绪、等待、已预约退出和错误，并可控 Play、Pause、Stop、GO 和跳段。 |
+| **Outputs 输出** | 屏幕组包含逻辑裁切与输出信号分辨率；设备组包含节点、物理显示、绑定与全屏；测试组包含色条、网格与帧号。 | 随本机多输出和多机设备绑定交付。可在舞台预览布局，从选中输出进入校准。 |
+| **Calibration 校准** | 几何组包含四角与网格；融合组包含重叠区、融合曲线、遮罩；色彩组包含亮度、黑位和测试图。 | 随双投影拼接交付。命令作用于选中的逻辑输出，场馆配置保存与恢复在此完成。 |
+| **Operations 运维** | 节点组包含就绪、版本和缓存；展厅组包含启动策略、循环与恢复；诊断组包含告警、日志及导出。 | 随素材分发、节点恢复与无人值守交付。 |
+| **View 视图** | Dock 组用 Ribbon 切换按钮控制素材库、属性和时间线的显示；工作区组用于恢复默认布局。 | 已接面板显隐和恢复默认布局。时间线高度可拖动其顶部边界调整，显隐切换保留高度。舞台适配和缩放随视图工具交付。 |
+
+常用快捷键继续在各标签下生效。素材重链、加入时间线和选中 Cue 的属性留在对应面板，投影和节点命令按当前目标操作。自动化与诊断可继续使用命令行。标签与操作分组参考 Ghost Arcade 的编排与播控工具栏以及 Splash 的项目与投影操作。 [Ghost Arcade 时间线](ghost-arcade/docs/releases/v2.2.0.md#a-calmer-timeline-layout) · [Splash 工程菜单和工具面板](splash/src/controller/controller_gui.cpp)
+
+拖动 Cue 本体可在当前同轨空隙内移动，抵到相邻 Cue 就停住。拖动边缘可裁剪，最长可拉到相邻 Cue 的边界，最短为一帧。界面显示临时位置并预览对应素材帧，松手后提交一次编辑。属性面板的精确输入仍按节目模型校验重叠和视频范围。分割在选中 Cue 的内部进行，右半段从切点对应的源帧开始。撤销和重做操作针对当前打开的节目的时间线。 [Ghost Arcade 拖放与时长限制](ghost-arcade/src/lib/show/tracks/showTrackEdit.ts)
+
+素材库用缩略图网格区分素材，视频使用首个可解码画面。可搜索素材并修改显示名，显示名独立于源文件路径和内容哈希。把缩略图拖到时间线某条轨道时，落点显示插入线，靠近 Cue 边缘会吸附到整帧边界。同轨冲突会拒绝插入，其他轨道可以在相同帧同时播放。 [Ghost Arcade 素材库](ghost-arcade/src/lib/components/MediaTray.svelte) · [Ghost Arcade 轨道拖放](ghost-arcade/src/lib/components/show/timeline/ShowTrackLanes.svelte)
+
+参考版本为 Ghost Arcade `2f1f70a901ae`。已核对缩略图、轨道拖放和对齐的源码行为。用同一份素材在参考软件中对照执行待实测。
+
+右键单击片段会选中它并保留播放头位置，菜单提供定位到片段起点、在播放头处分割、复制、删除和在素材库中定位源素材。复制放在原片段之后第一个足够长的同轨空隙，保留素材入点和持续时长。右键轨道名称可重命名、添加轨道和删除空轨道，右键时间线空白处可定位播放头或添加轨道。没有引用素材的示例片段以 **Test pattern** 显示，用于查看测试图。 [Ghost Arcade 片段右键菜单](ghost-arcade/src/lib/components/show/timeline/ShowClipContextMenu.svelte)
+
+时间线的 **Copy cue** 将片段和源素材引用写入系统剪贴板。切换节目后，可右键目标轨道空白处用 **Paste cue here**，也可选中轨道后用 `Ctrl+V` 将片段粘到播放头。剪贴板中的片段按目标节目的帧率换算素材入点和时长。目标按内容哈希复用已导入素材，或登记原文件的引用。相撞和目标输出缺失时给出提示，目标节目保留原编辑状态。撤销粘贴移除片段，素材留在素材库供再次使用。右键素材缩略图可用 **Copy media**，在另一节目的素材库点 **Paste** 即可单独导入引用。跨节目直接拖放随多项目工作区交付。 [Ghost Arcade 时间线剪贴板](ghost-arcade/src/lib/components/show/timeline/trackCommands.ts) · [Premiere 多项目间拖放](https://helpx.adobe.com/uk/premiere/desktop/organize-media/create-projects/edit-multiple-open-projects.html)
+
+时间线工具栏的 **− / +** 围绕播放头缩放，按住 `Ctrl` 在时间线上滚动可围绕鼠标缩放。缩放后用底部滚动条或触控板横向移动，轨道表头固定。**Fit** 恢复全节目范围，**Time** 在帧号和经过时间之间切换标尺。拖动 Cue 本体跨轨时保留素材入点和时长，舞台按目标轨道的层级预览，松手后可一次撤销。**Delete and close the gap** 会让同轨后续片段按删除的片段时长向前移动。 [Ghost Arcade 缩放手势](ghost-arcade/src/lib/components/ShowTimeline.svelte) · [Ghost Arcade 跨轨和补齐空隙](ghost-arcade/src/lib/show/tracks/showTrackEdit.ts)
+
+通过 **Markers** 在播放头添加标记，从任一标记的子菜单跳转、改名或删除，也可在标尺空白处右键选择 **Add marker here**。标尺上可拖动标记，右键标记名称或旗标可改名与删除。**Snap** 为素材拖入、片段移动和片段裁剪提供吸附，目标包括标记、节目分段起点、播放头、片段边界和工作区边界；右键 **Snap** 可打开标尺网格吸附，按住 `Alt` 暂时跳过吸附。片段成功吸附时显示对应参考线。通过 **Range** 或标尺右键菜单设置 In 和 Out，Out 包含所选帧。**Loop** 循环工作区，无有效工作区时循环整个节目。播放头在循环区外时，开始播放会跳到 In。标记、工作区和循环状态随节目保存，支持撤销。Producer 舞台画面与 Runner 的画面和音频使用同一套循环边界。 [Ghost Arcade 标记与时间线](ghost-arcade/src/lib/components/ShowTimeline.svelte) · [Ghost Arcade 工作区与吸附](ghost-arcade/src/lib/stores/showTimeline.ts) · [Splash 播放队列](splash/src/image/queue.cpp)
+
+在时间线空白处拖动可框选，按住 Shift 点击或框选可扩充选择。右键 **Group selection** 后，单击任一成员即选中整组。组选中后可整体跨轨拖动，按方向键左右微移一帧，或用 **Ungroup selection** 解除分组。移动保持片段间相对时间和轨道差，遇到锁定轨或重叠时保持原位。批量删除后补齐空隙按各轨独立计算。把播放头放在一对相邻片段内，通过右键 **Roll next/previous cut to playhead** 移动共享切点，两个外端保持原位。分组随节目保存，批量操作各自支持一次撤销。 [Ghost Arcade 框选与跨轨](ghost-arcade/src/lib/components/show/timeline/ShowTrackLanes.svelte) · [Ghost Arcade 编辑工具](ghost-arcade/src/lib/components/show/timeline/editTools.ts)
+
+时间线工具栏的 **Select** 下拉菜单提供 **Razor**、**Slip**、**Ripple**、**Roll** 和 **Select forward**。用 Razor 点击片段内的帧即可切开。用 Slip 左右拖动视频片段会更换源入点，节目上的开始帧和时长保持原值。用 Ripple 拖动片段边缘会按时长变化移动同轨后续片段，保持间隔。拖入点时片段的节目起点保持原位，视频源入点随裁剪变化。用 Roll 拖动两个相接片段的切点，保持两段的外端固定。两个工具在拖动中预览，松手后一次提交和撤销，并检查素材和编组限制。用 Select forward 点击时间线选中从该帧起的片段，按住 Shift 可限定为单轨。用 Select 或方向键移动已选中的片段。Razor 和 Slip 可撤销，锁定轨上的片段受到保护。 [Ghost Arcade 时间线工具](ghost-arcade/src/lib/components/show/timeline/editTools.ts) · [Ghost Arcade 向后选择](ghost-arcade/src/lib/components/show/timeline/keyCommands.ts)
+
+拖动轨道名称可调整叠放顺序，下方轨道叠在上方轨道之上；右键也可向上或向下移动一轨。轨道头提供折叠、隐藏、独显和锁定，右键可换颜色。折叠时压缩轨道高度，仍可查看片段位置。锁定保护轨道与 Cue 的内容和位置，同时可以查看片段和复制到其他轨道。隐藏随节目保存并作用于节目画面，独显仅作用于当前 Producer 的舞台预览。变更保存后重开可恢复排序、锁定、隐藏、颜色和折叠。 [Ghost Arcade 轨道表头](ghost-arcade/src/lib/components/show/timeline/ShowTrackHeader.svelte) · [轨道排序](ghost-arcade/src/lib/components/show/timeline/ShowTrackHeaders.svelte)
+
+选中片段后，在 **Inspector → Playback effects** 配置按节目帧计的淡入、淡出和入场交叉淡变。交叉淡变以同轨同输出的相邻切点为中心，最长取两段时长中的较短值。同一个边缘上的交叉淡变接管普通淡入或淡出。视频片段可按裁剪范围播放；选 **Stop** 后源素材播完即露出下层，选 **Loop** 后从入点循环，选 **Hold last frame** 后保持源素材的实际末帧并静音。Stop、Loop 和 Hold 可将片段拖长至源素材之外，仍受同轨相邻片段约束。时间线用斜线标示普通淡变，用色条标示交叉淡变。Producer 舞台与 Runner 复用片段求值和淡变合成，Runner 与 Producer 的音轨按同一素材时点和淡变权重混音。Producer 的 **Preview** 工具栏可用 **Audio off / Audio on** 开关本机预演音频，声音随预演播放、暂停、定位、工作区循环及 GO 状态变化。 [Ghost Arcade 片段 Inspector](ghost-arcade/src/lib/components/show/timeline/ShowClipInspector.svelte) · [Ghost Arcade 片段求值](ghost-arcade/src/lib/show/tracks/showTrackEval.ts) · [Splash 队列与源结束](splash/src/image/queue.cpp)
+
+在时间线 **Sections** 菜单可新增分段，或对已有分段跳转、编辑及删除；也可右键标尺上的蓝色分段名称操作。**Playback → Sections** 的 **Add at playhead** 也能插入段落起点，按下一段起点确定前一段的结束。支持继续、等待 GO、循环直到 GO。等待时保留段落末帧，按 GO 后从下一段开始。尚未到达等待点或正在循环时，GO 会把本轮播完再进入下一段。**Jump** 立即定位，**Preview GO** 用于排演。**Playback → Live → Start local show** 将当前编辑快照发布到本机 Director，准备校验过的素材缓存并打开 Runner。Live 面板提供 Play、Pause、Stop、GO 和跳段，显示 Runner 就绪、段落、等待、已预约退出和错误。实际播出的快照在本次会话内固定，重新发布后才使用后来编辑的内容。工作区循环可用 Stop 后按 Play 重新进入。 [Ghost Arcade 分段播放器](ghost-arcade/src/lib/timeline/sections/sectionPlayer.ts) · [Ghost Arcade 现场播控](ghost-arcade/docs/releases/v2.2.0.md#perform) · [Splash 播放列表面板](splash/src/controller/widget/widget_media.cpp)
+
+## 4. 本机媒体、合成与校准
+
+- **读取与预载**。沿用当前 FFmpeg 共享库、按显示时间戳选帧和有界视频缓存。对长节目逐步将音频预载升级为有界解码，支持独立音频 Cue、设备选择和音量路由。预载和解码在后台执行，就绪意味着所需解码器和输出可用。
+- **舞台与屏幕**。先按画布坐标合成内容，每个逻辑屏从舞台取得对应区域，再做方向与分辨率适配。编辑预览可以查看全舞台或单屏，Runner 按绑定输出全屏。测试图可用于核对区域、比例和裁切。
+- **校准顺序**。为单路输出提供四角与网格控制点，再接重叠区的融合权重，最后应用亮度和色彩参数。网格、遮罩和融合权重使用统一的输出坐标约定。调试提供规则网格、灰阶与色条，设置保存后可重建。
+- **故障反馈**。输出设备断开时显示节点与设备，记录掉帧、队列和输出异常。运行中保留其余输出，失败输出按节目配置保留末帧或进入黑场，设备恢复后重新绑定并追到当前节目时间。
+
+参考 Splash 对渲染任务、设备和界面控件的组织，以及 Ghost Arcade 的输出切片和变形实现。 [输出切片](ghost-arcade/native-renderer/src/outputs/slices.rs) · [Splash 渲染循环](splash/src/core/scene.cpp) · [变形](splash/src/graphics/warp.cpp) · [融合](splash/src/controller/controller_blender.cpp) · [校色](splash/src/controller/colorcalibrator.cpp)
+
+### 主画布、视图与输出尺寸
+
+Ghost Arcade 独立存储项目分辨率与 Master canvas。搭建场馆时，**Rig Setup** 由单路尺寸、排列和重叠计算主画布，将这两个尺寸设成同一个值，同时生成各屏的源裁切。**Screens** 的裁切用主画布的归一化坐标，换绑定只改设备。Splash 的 Camera 定义投影图像与渲染尺寸，Window 负责窗口、全屏与设备绑定，Camera 连到 Window 时可插入 Warp。 [Ghost Arcade Rig 应用](ghost-arcade/src/lib/outputs/rigApply.ts) · [屏幕源裁切](ghost-arcade/src/lib/stores/settings.ts) · [Splash Camera](splash/src/graphics/camera.cpp) · [Splash Window](splash/src/graphics/window.cpp)
+
+| 对象 | Venom 的职责 |
+| --- | --- |
+| 主画布 | 节目的唯一像素坐标系。**项目 → 设置 → 舞台画布** 保存到项目，Preview 与 Layout 都读取这个尺寸。修改画布保持素材和已设屏幕的像素坐标；若缩小后屏幕会越界，先在 Layout 调整该屏。 |
+| 预览与布局视图 | 预览在画布上放素材；布局在同一画布上划分每路输出的 X、Y、宽、高。两个视图的平移、缩放和编辑器窗口大小只影响观察。 |
+| 输出设备 | Renderer 合成主画布并为该路取图，再按设备分辨率呈现。屏幕裁切范围、显示器分辨率和校准是不同属性。 |
+
+例如，两路 1920 × 1080 并排且没有重叠时，主画布可设为 3840 × 1080。Layout 中两路取景分别从 X=0 与 X=1920 开始，每路宽 1920。若共享 192 像素宽的融合区，两路仍各取 1920，右路从 X=1728 开始，主画布宽 3648。完成几何和融合校准后，同一段画面可跨接缝连续移动。
+
+### 舞台素材排版
+
+Cue 的时间参数与舞台排版各自独立。已有项目未填写排版时，图片和视频沿用整幅舞台或指定输出区域内的等比居中。**Layout** 的手柄用于编辑输出屏幕裁切，**Preview** 的手柄用于编辑素材排版。 [Cue 模型](../src/model/project/media_cue.rs) · [素材绘制](../src/ui/frame_texture.rs)
+
+| 对照 | 时间线与排版的关系 | 画布怎么操作 |
+| --- | --- | --- |
+| Ghost Arcade `2f1f70a` | 时间线轨道驱动舞台图层，片段切换播放源和淡变，图层保有位置、四角、形状和裁切。同一轨道可在几个片段之间维持同一摆位，关键帧轨可在节目时间上改变图层参数。 | 舞台优先命中最上方可见且可编辑的图层。可移动、缩放、旋转、拉四角，对齐画布网格或邻层，并用框选操作多个图层。异形图层可按实际轮廓选中，切到 Screens 时画布手柄改为编辑输出屏。 [图层与片段求值](ghost-arcade/src/lib/show/tracks/showTrackScene.ts) · [画布命中](ghost-arcade/src/App.svelte) · [图层手柄](ghost-arcade/src/lib/components/WarpHandles.svelte) · [关键帧轨](ghost-arcade/src/lib/show/tracks/showTrackLanes.ts) |
+| Splash `7e6d9fa` | 播放列表负责媒体切换，输出画面取决于场景。图像可作为纹理贴到对象网格，对象拥有位置、旋转和比例。 | 通过属性与场景视图调整对象。投影相机取像后，再由 Warp 校正及 Window 输出。Splash 的对象、相机和窗口各有独立坐标。 [对象变换](splash/src/graphics/object.cpp) · [投影相机](splash/src/graphics/camera.cpp) · [播放列表](splash/src/controller/widget/widget_media.cpp) |
+
+在节目暂停或停止时，可从时间线或舞台选中当前帧的片段。在 **Preview** 拖动矩形可移动素材，拖边或角可调整大小，移动时吸附到画布边缘与中心，Alt 可临时绕过吸附。Inspector 提供以舞台像素为单位的 X、Y、宽、高，以及透明度和适配方式。重叠时点击舞台选中上层素材，可用时间线选中下层。拖动只更新预览，松手提交一次可撤销的编辑，按 Esc 恢复拖动前位置。锁定轨道保护其片段的排版和时间编辑。从素材库直接拖到预览画布，会在播放头位置新建一条最上层画面轨并放入已定位的片段，一次撤销可以移除该轨道和片段。
+
+项目保存轨道的默认排版与 Cue 的可选覆盖。Inspector 的 **Placement options** 可把数值用作轨道默认，清除默认值或让片段恢复继承。素材放入矩形后可选择等比适配、裁切填满或拉伸。时间线播放时按层求值并合成画面，然后由输出取所需区域。交叉淡变的两个片段分别使用各自的排版，Producer 与 Runner 共用摆放、适配和裁切规则。
+
+旋转、独立的源裁切、关键帧、多选排版、邻层对齐和投影四角校准仍待接入。验收用跨屏背景和独立视频或图片片段，拖动素材经过输出接缝，保存重开后核对位置、撤销、轨道锁定，以及 Producer 和两路 Runner 的画面。对位于不同屏幕的两个片段还需核对交叉淡变中点。
+
+### 屏幕管理与设备绑定
+
+| 对照 | 屏幕如何编辑 | 如何输出 |
+| --- | --- | --- |
+| Ghost Arcade `2f1f70a` | **Screens** 列表支持新增、复制、排序和删除。选中屏幕后用 **Output / Geometry / Blend & Color** 分别编辑发送目标、源裁切与变形、融合和色彩。新屏在自动布局中会参与重排，手工布局保留其他屏的裁切。 | **Output** 支持物理 Display、Spout/Syphon 纹理共享和 NDI。**Rig Setup** 枚举并识别设备，检测重复占用，保存可重用的场馆布局。 [Screens](ghost-arcade/src/lib/components/ScreenPanel.svelte) · [屏幕动作](ghost-arcade/src/lib/stores/screens.ts) · [检查器](ghost-arcade/src/lib/components/ScreenInspector.svelte) · [Rig Setup](ghost-arcade/src/lib/components/RigSetupModal.svelte) |
+| Splash `7e6d9fa` | 在 **Node View** 添加或删除 Window，连入 Texture，或连入 Camera 后自动插入 Warp。Window 的尺寸、位置和纹理输入排列各自配置。 | Window 的 `fullscreen` 可选择监视器或 `windowed`。Window 和设备归场景配置，精简的节目文件保存可迁移的内容对象与连接。Window 实现中的 `virtualScreen` 是渲染用的几何网格。 [Node View](splash/src/controller/widget/widget_node_view.cpp) · [Window](splash/src/graphics/window.cpp) · [项目保存](splash/src/core/world.cpp) |
+
+在 Producer 的 **Project → Settings → Stage canvas** 配置节目主画布的像素尺寸。新节目自带 1920 × 1080 画布，可直接沿用或修改。主画布是内容坐标系，新增节目即具备画布，输出屏幕单独创建。布局工作区左侧只保留 **Screens** 列表、输出目标与绑定状态，中央显示画布。点击 **Add screen** 打开对话框配置名称、裁切位置尺寸和输出目标。首块屏默认取整幅画布，后续屏默认较小并优先放在空闲区域，均可在对话框内调整。双击列表或画布中的屏幕可编辑属性。删除前显示受影响 Cue 的数量，确认后将关联 Cue 改为全舞台，撤销同时恢复屏幕和 Cue 指向。缩小主画布时需要先把已有裁切调整到新边界内。
+
+几何和名称随节目 **Save** 保存，屏幕 ID 供 Cue 与本机绑定持续引用。**Send to** 可选 X11 物理显示器、**Virtual screen** 或 **Off**。项目 **Save** 同时保存布局和本机绑定。绑定在本机按节目 ID 和 Runner ID 保存，保存时检测物理设备重复绑定和桌面重叠。Layout 中的显示器列表会自动更新。已有项目中只有 ID 的输出沿用 ID 作为显示名称，保存过的 Windowed 绑定显示为 **Virtual screen**。复制屏幕使用独立 ID，可重新分配设备。
+
+### 舞台画布操作
+
+Ghost Arcade 的舞台视图以鼠标位置为缩放中心，有 Fit 和画布平移。矩形 Screen 在画布上拖动本体、边和角，吸附邻屏边界，整次拖动作为一个历史操作。它也在同一编辑器提供四角、网格与遮罩控制。Splash 的 Node View 以中键移动视图，Warp 面板通过命中控制点来编辑投影变形，Camera 面板的滚轮调整视场。 [Ghost Arcade 舞台视图](ghost-arcade/src/App.svelte) · [Screen 编辑手柄](ghost-arcade/src/lib/components/ScreenWarpHandles.svelte) · [Splash Node View](splash/src/controller/widget/widget_node_view.cpp) · [Splash Warp](splash/src/controller/widget/widget_warp.cpp) · [Splash Camera](splash/src/controller/widget/widget_camera.cpp)
+
+Venom 的 **Preview** 和 **Layout** 可用滚轮围绕鼠标位置缩放，中键拖动或按住空格拖动画布，Shift 加滚轮横移，**Fit** 恢复全览。两个视图分别保存当前缩放和平移，共用 **View** 中素材库和 Inspector 的显隐及侧栏宽度。**Screens** 列表位于中央舞台区域的左侧，屏幕属性通过对话框编辑。
+
+在 **Layout** 点屏幕可选中，拖矩形移动，拖边角手柄调整舞台裁切。贴近舞台或邻屏边缘时吸附，按住 Alt 可自由拖动。方向键微移 1 px，Shift 加方向键微移 10 px，Esc 取消当前拖动。拖动时画布显示裁切及重叠预览，松开以一次编辑写入节目，可用 **Undo** 撤销。画布右键可从重叠屏中选中一块，也可预览、复制、调序、删除或新增屏幕。矩形裁切编辑为后续投影四角、网格和遮罩校准保留独立操作入口。
+
+在 **Playback → Live** 启动本机节目，Runner 在后台准备素材，首次 **Play** 或 **GO** 时读取已保存的布局并打开输出。每路按同一节目帧裁切完整舞台，尺寸不匹配时按比例居中。X11 物理绑定采用无边框全屏。虚拟屏是 Runner 本机的独立窗口，可与物理输出同时使用，同一台电脑可开多个虚拟屏。虚拟窗口支持 F11 全屏，Esc 关闭当前输出。显示器拔掉后关闭受影响的窗口并在 **Live** 显示告警。重新连接后可重新启动本机节目恢复输出。独立启动 Runner 可使用 **Outputs** 诊断和重新打开输出。显示器闪号、场馆布局预设、变形融合以及纹理共享和网络信号输出列入后续工作。
+
+### 异形面及三维投影
+
+Ghost Arcade 的 **Rig Setup** 根据房间预设、单路尺寸与重叠量推导主画布和输出裁切，方便建立平面场馆配置。**Stage Edit** 另有矩形、圆、椭圆、多边形和自由绘制屏幕，将轮廓作为 Surface 上的切片。**Stage 3D Designer** 可导入 GLB、glTF 或 OBJ，选中的是场景对象或屏幕，并在右栏检查属性。**Map Sim** 独立保存模型、投影机、镜头和校准点，物理显示输出可选择指定投影机的视图作为信号源。Splash 的链路是 OBJ 网格及 UV → Object 贴图 → Camera 计算每台投影机视图 → Warp 校正 → Window 绑定显示器。 [Ghost Arcade Rig Setup](ghost-arcade/src/lib/components/RigSetupModal.svelte) · [Stage Edit](ghost-arcade/src/lib/components/VJStageEditPanel.svelte) · [Stage 3D Designer](ghost-arcade/src/lib/components/stage3d/Stage3DDesigner.svelte) · [Map Sim 场景](ghost-arcade/src/lib/projectionSim/types.ts) · [输出信号源](ghost-arcade/src/lib/components/ScreenInspector.svelte) · [Splash 对象工厂](splash/src/core/factory.cpp) · [Splash OBJ 网格](splash/src/mesh/mesh.cpp)
+
+Venom 按以下层次扩展，保留已有画布、Cue 与本机设备绑定的稳定标识。
+
+| 对象 | 职责 | 界面和验收 |
+| --- | --- | --- |
+| 主画布 | 节目像素坐标和共享合成帧。可由项目设置或未来的场馆预设生成。 | 平面布局先定画布范围，再创建有裁切和独立输出目标的屏。现有矩形节目可直接打开和播出。 |
+| 二维投影面 | 多边形及曲线轮廓、源内容坐标和遮罩。屏幕裁切仍可覆盖部分或多个投影面。 | 在独立的面编辑工具中画轮廓、增删顶点，验证异形轮廓外黑场、内部贴图一致，再做四角和融合。边缘重叠、蒙版与投影校准各自可编辑。 |
+| 三维场景 | 可移植的模型资产、场景节点、变换与 UV。投影机作为有位置、方向和镜头参数的相机，从场景生成独立画面。 | 首个导入格式优先 GLB，OBJ 用于与 Splash 对照。先以已知尺寸和 UV 的模型验证导入、贴图与两台虚拟投影机的视角，再在实体设备上校准。预览与 Runner 共用场景求值和投影渲染。 |
+| 设备路由 | 将逻辑输出送至 Runner 的物理显示器或虚拟窗口，保存现场绑定。 | 一个平面裁切或一个投影机视图均可送到原有目标选择器，换机只需重新绑定显示设备。 |
+
+二维异形面在舞台像素坐标中有自己的轮廓和内容映射。一个面可以跨多个输出，一个输出也可以看到多个面。先把内容映射到这些面，再取各屏的区域；替换素材时通过稳定的面 ID 保留轮廓与校准。Ghost Arcade 的共享 MapSurface 将位置、变形、遮罩和图形保存在面上，不同预设按 ID 复用。 [共享 MapSurface](ghost-arcade/src/lib/types.ts)
+
+三维场景保存模型的空间尺寸、位置与 UV，主画布或其子区域提供随时间变化的内容纹理。每台虚拟投影机独立按安装位置、镜头和输出分辨率渲染一张画面，再做校准、融合并绑定到实际设备。调整模型或投影机的空间参数时，节目主画布的像素尺寸仍由项目设置管理。三维模型导入、空间投影校准和场馆预设目前为设计项。
+
+### 二维异形面编辑
+
+本期采用二维正视布局。WATCHOUT 7 的 Display Mask Editor 提供预设遮罩、整面编辑、节点编辑和贝塞尔手柄，曲线中间插入节点时可保持原形。普通 Display 也可通过 Warp 适配曲面，复杂实体才使用独立的 3D Projector。Ghost Arcade 的 Stage Edit 提供形状创建入口，Splash 的 Warp 使用贝塞尔面片做输出几何校正。Venom 首期交付闭合轮廓编辑与二维输出遮罩。网格校正、三维模型和空间视图另行排期。 [WATCHOUT 遮罩](https://docs.dataton.com/guide/watchout/devices/display-masks.html) · [WATCHOUT 预设与手柄](https://docs.dataton.com/watchout-7/stage/display_properties.html#display-mask-editor) · [WATCHOUT 输出类型](https://docs.dataton.com/watchout-7/stage/displays.html) · [Ghost Arcade Stage Edit](ghost-arcade/src/lib/components/VJStageEditPanel.svelte) · [Splash Warp](splash/src/graphics/warp.cpp)
+
+| 入口 | 操作和作用范围 |
+| --- | --- |
+| **舞台 → 投影面** | 从「舞台」Ribbon 的「投影面」进入编辑模式。编辑器侧栏显示面列表、形状和节点属性，中央画布直接拖拽编辑。添加形状后，侧栏显示引用片段数量。选中时间线片段，再按「应用到所选片段」即可绑定。也可在右侧 Inspector 选择投影面，或从素材库拖到面上创建片段。应用到当前时刻未播放的片段时，预览跳到该片段起点。保留现有素材位置与尺寸编辑，轮廓用于裁剪指定片段。同一面可以跨越多块输出。 |
+| **布局 → 屏幕右键 → 编辑输出遮罩** | 从屏幕列表或布局画布的右键菜单打开弹窗，在该路输出预览上编辑轮廓，可切换「只保留内部」或「遮挡内部」。同一个屏幕允许多个遮罩，先取所有保留区的并集，再扣除遮挡区。遮罩随节目保存并按逻辑屏幕 ID 查找，换接物理屏幕仍使用同一组校准。弹窗遮罩预览的长边在拖动时上限为 512 像素，松手后上限为 1024 像素。正式输出继续使用原有渲染分辨率。 |
+
+「添加形状」提供矩形、圆角矩形、圆／椭圆、三角形、梯形、六边形、拱形和钢笔自由绘制。预设生成可以继续编辑的闭合路径，钢笔单击落角点，按住拖动生成曲线手柄，点回起点闭合。普通选择状态可以移动、缩放或旋转整面，双击进入节点模式。支持单选、多选和框选节点，拖动节点或方向键微移，Inspector 可精确输入坐标。角点可以独立调入／出手柄，平滑点两侧保持共线。Ctrl 加单击曲线插入节点并保持曲线原形，右键可切换角点／平滑点或删除节点。支持外轮廓和内部挖孔，羽化按像素设置并即时预览。
+
+拖动过程中即时预览，松开产生一次撤销记录，Esc 取消。锁定的面和遮罩仍参与渲染。轮廓未闭合、退化或自相交时在当前对象旁提示，播出继续取最后一次有效形状。删除被 Cue 引用的面时列出影响数量，确认后将受影响 Cue 恢复到原有输出范围并可一次撤销。正常保存项目同时保存轮廓、引用和遮罩。
+
+**数据和渲染。** 舞台投影面保存稳定 ID 与二维像素路径，Cue 通过可选面 ID 引用。布局遮罩以输出画面的归一化坐标保存。两者共用路径求值、贝塞尔分段和抗锯齿蒙版生成。合成时先按片段的投影面裁剪，再按各屏的矩形范围取图，经过该路几何校正后叠加输出遮罩及融合。Producer 预览和 Runner 共用这条求值链路，编辑手柄由界面叠加。无面引用或遮罩的旧项目沿用原有播出路径。
+
+**交付验收。** 先走通舞台拱形片段，再交付布局输出遮罩。Linux 上用两个虚拟屏播放同一段跨屏网格视频。检查拱顶曲线、挖孔、羽化、插点前后形状、取消与撤销、保存重开和预览与 Runner 像素一致。随后只给右路加柱子遮罩，检查左路保持原画面。参考软件同流程及实体投影验收单独记录。运行记录见工作计划。 [实施与验收记录](work-plan.md#二维异形面验收)
+
+## 5. 发布、同步与恢复
+
+1. **准备**。Producer 将快照、目标节点和所需素材提交给 Director。Asset Manager 按清单提供文件，Runner 校验哈希后预载，并报告对应节目版本、素材和设备状态。先用 Syncthing 验证传输，节目就绪由 Venom 根据校验与预载结果判定。
+2. **切换**。Director 确认本次必需节点都已就绪，再下发版本、会话、命令序号和共享时钟上的生效时刻。准备失败时保留当前可播版本并报告阻塞处。旧消息通过会话、版本和序号过滤。既有命令协议支持单节目快照，扩展后按版本取得节目与素材清单，心跳和播控保持轻量。
+3. **播出**。Runner 从共享时钟映射到本机单调时钟，用同一节目时间驱动画面和音频。持续记录时钟偏差、待取帧、掉帧和输出状态。硬件帧锁作为物理输出能力验收。
+4. **恢复**。Runner 重连取得当前已发布快照和执行状态，复查必要素材与设备，计算当前目标帧并追到节目位置。恢复过程中将画面、音频、节点状态和诊断反馈给操作员。验证中断前后其他 Runner 继续播放，并演练素材不足、设备断开与失败版本回滚。
+
+展厅启用无人值守模式后，系统启动时加载最近成功发布的节目和场馆校准，检查素材、输出设备以及必需节点就绪，再按场馆设置启动节目循环。有节点正在播出时，恢复节点追到当前节目时间。关键输出不可用时告警，受影响输出按其故障配置处理。运维人员可暂停或黑场维护，处理后恢复自动播出。
+
+素材分发、节点选择及时间同步按 WATCHOUT 专业工作流验证。 [素材分发](https://docs.dataton.com/guide/watchout/assets-asset-manager/asset-transfer.html) · [节点设备绑定](https://docs.dataton.com/guide/watchout/network-setup/connecting-devices.html) · [时间同步](https://docs.dataton.com/guide/watchout/network-setup/time-synchronization.html)
+
+## 6. 对照场景与通过条件
+
+| 场景 | 对照与通过条件 |
+| --- | --- |
+| 40 秒双屏节目 | 两边使用同一份素材。左屏 10 秒标题图加 30 秒带音轨 MP4，右屏显示同期图片，声音走指定设备。对照 Ghost Arcade 的拖动、裁剪、关键帧、淡变和帧位置。保存重开后核对时长、Cue、样例帧及输出映射。 |
+| 正式播控 | 对照 Ghost Arcade Perform，用同顺序的 Cue 执行 GO、返回、暂停、跳转、停止、复位和黑场。核对当前与待执行项、动作生效时机，以及预览和正式输出各自的状态。 |
+| 工程迁移与素材重连 | 用 Ghost Arcade 的缺失媒体流程及 Splash 工程与场馆分离做对照。另存工程并移动素材、断开显示设备，从自动保存恢复，重新链接素材并恢复到正确的场馆配置。 |
+| 独立多输出与多音频设备 | 对照 Ghost Arcade 多屏发布流程。不同刷新率的两块显示器共用一个舞台，通过指定设备分别核对画面、音频声道与掉帧统计。暂停或移除一路输出，另一路继续工作。 |
+| 展厅双投影拼接 | 同一画布跨两台投影机，先用网格和灰阶验收四角、网格、重叠区融合与色彩，再循环播放跨接缝移动的内容，核对运动接缝、循环边界和音画。保存校准并重启，检查设备绑定和拼接效果。 |
+| 展厅无人值守与外部控制 | 模拟开机、持续循环、进程崩溃和设备掉线，检查自动恢复、告警及人工暂停、黑场与恢复。有外部控制或排程的场馆补测触发、状态反馈及信号中断。 |
+| 采集与录制 | 支持的输入拔插或网络中断后能反馈故障并重连。启用录制或导出时，检查分辨率、帧数和音画，与双屏播放的帧率和资源基线比较。 |
+| 多机发布和故障 | 参照 WATCHOUT，将素材发布到两台真实 Runner。故意缺素材、断网、重启 Runner 和断开输出设备，验证就绪拦截、版本切换、告警、追帧与其他节点持续输出。 |
+| 正式发布 | 在纯 Windows 和纯 Linux 场馆配置上分别用正式安装包完成制作、发布、拼接和长时间运行，验证升级、回滚和故障恢复。将同一节目归档迁移到另一平台，重绑设备后核对素材、画布与校准。由未参与开发的操作员完成彩排。 |
+
+记录参考软件及 Venom 的版本、平台和硬件、样例、操作步骤、结果和差异。现场发布前约定允许的帧差、音画偏差、恢复时间与持续播放时长。用物理输出录像和日志验收对应承诺。

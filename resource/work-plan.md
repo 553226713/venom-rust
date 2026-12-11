@@ -1,0 +1,166 @@
+# Venom 工作计划
+
+Venom 的首要场景是展厅固定安装。正式发布覆盖节目制作、现场调试、拼接投影、素材分发、多机同步及无人值守运行。Windows 和 Linux 各自支持完整工作流，同一场馆默认统一使用一种操作系统。模块职责、界面和验收场景见[详细功能设计](functional-design.md)。
+
+## 参考项目与依赖关系
+
+| 参考基线 | 源码中的依赖链 | 对工作顺序的影响 |
+| --- | --- | --- |
+| Ghost Arcade `2f1f70a` | 时间线面板读写节目状态，轨道求值将播放时间映射到片段、素材位置和淡变，运行层将状态交给原生渲染器。Cue 播控和时间线共用播放状态。 [时间线状态](ghost-arcade/src/lib/stores/showTimeline.ts) · [轨道求值](ghost-arcade/src/lib/show/tracks/showTrackEval.ts) · [原生渲染同步](ghost-arcade/src/lib/sync/nativeRendererSync.ts) · [Perform 工作流](ghost-arcade/docs/releases/v2.2.0.md#perform) | 先定节目文件与时间线数据，再做共享求值、舞台预览和现场播控。 |
+| Splash `7e6d9fa` | World 读取配置并组织 Scene 和对象连接，Scene 上传纹理、按渲染优先级更新对象，最后向各窗口呈现。GUI 的投影、网格和融合面板通过场景对象修改配置。 [World](splash/src/core/world.cpp) · [Scene](splash/src/core/scene.cpp) · [图形接口设计](splash/docs/graphics_apis.md) · [校准面板](splash/src/controller/controller_gui.cpp) | 先建立逻辑显示、设备绑定和稳定输出，再做网格变形、融合与校色。 |
+| WATCHOUT 7 | Producer 编辑，Director 发布与调度，Asset Manager 分发，Runner 绑定物理设备并播放。 [服务架构](https://docs.dataton.com/watchout-7/.architecture.html) · [素材分发](https://docs.dataton.com/guide/watchout/assets-asset-manager/asset-transfer.html) | 多机链路建立在节目版本、素材清单、节点状态和本地输出之上。 |
+
+源码复查补入了场馆配置、图形与音频路由、现场控制、后台运行、录制和带硬件条件的输入输出。具体功能、源码和待定范围见[参考源码审查](functional-design.md#参考源码审查)。
+
+下图的箭头从前置工作指向依赖它的里程碑。节目模型稳定后，编辑、音频输出和分发准备可以并行。外部控制依赖正式播控的统一命令，采集与录制依赖稳定的媒体和呈现边界。
+
+```mermaid
+flowchart TD
+    Base["已有播放底座与对照用例"] --> Show["节目文件、素材引用与舞台数据"]
+    Show --> Edit["时间线求值与编辑预览"]
+    Show --> Output["共享合成、本机显示与音频设备"]
+    Edit --> Control["完整节目与正式播控"]
+    Output --> Control
+    Output --> Calibration["变形、融合与校色"]
+    Show --> Distribution["素材清单与自动分发"]
+    Distribution --> Cluster["多机发布、同步与恢复"]
+    Control --> Cluster
+    Control --> Operation["外部控制、设备诊断与无人值守"]
+    Output --> Integrations["采集、网络视频与录制适配"]
+    Calibration --> Release["正式发布验收"]
+    Cluster --> Release
+    Operation --> Release
+```
+
+## 里程碑与验收顺序
+
+Producer 图形界面与内核并行开发。节目文件校验、时间线求值、播控和投影校准分别与对应的界面流程一起验收，界面复用应用服务和播放内核。
+
+| 里程碑 | 前置工作 | 交付内容与通过条件 |
+| --- | --- | --- |
+| 1. 固定对照与回归样例 | 已有播放底座 | 以双投影连续循环为首个展厅样例。准备带帧号及同步音频信号的 MP4、PNG/JPEG、跨接缝移动图形、网格和灰阶；固定参考版本并录下 Ghost Arcade 的编辑播控与 Splash 的校准操作。现有命令行回归可继续使用，参考软件实际操作待录制。 |
+| 2. 节目文件与模型 | 已有的单 Cue 节目 | 明确带版本的节目文件、素材 ID、时间线、层、Cue、逻辑屏及独立的场馆配置。加入自动保存、重开、备份恢复、素材重链和格式校验。换机器重新绑定屏幕后可打开同一节目并核对时间与布局。 |
+| 3. 编辑、求值与预览 | 2 的节目文件接口 | Producer 的打开、保存、素材库、时间线、属性编辑、撤销和舞台预览，与分层求值、素材预载和基础效果并行推进。用同一素材与 Ghost Arcade 对照拖动、裁剪、分组、关键帧和淡变。 |
+| 4. 本机多输出 | 2，与 3 并行 | 合成共享主画面，逻辑屏绑定至本机物理显示，独立全屏呈现与帧率诊断。接入独立音轨、总线、设备及声道选择。实测两路不同刷新率的输出和一路音频，断开一路设备后观察其他输出。 |
+| 5. 正式播控 | 3、4 | 打通打开节目、校验就绪、预演、发布和演出。实现 Cue 列表、GO、返回、暂停、跳转、停止、重置和黑场。非开发人员可用说明完成单机双屏样例；现有播放器命令保留作诊断入口。 |
+| 6. 投影变形与融合 | 4，随后与多机工作并行 | 先细分源取样、目标几何与融合，再做四角、网格、测试图、遮罩、黑位、校色与配置恢复。按 Ghost Arcade 和 Splash 对照实测双投影。先通过单机双投影，再验收多节点投影拼接。曲面与相机自动校准按目标设备另行纳入。 |
+| 7. 素材分发与多机播出 | 2、5，素材分发可从 2 后开始 | 先用 Syncthing 验证传输适配，再接发布清单、哈希校验、节点就绪、版本切换与恢复。按 WATCHOUT 流程，在 Windows 节点组和 Linux 节点组分别实测分发、同步、回滚和断线追帧。 |
+| 8. 展厅无人值守与现场维护 | 5；多机恢复依赖 7 | 支持开机后恢复已发布节目、持续循环、异常重启恢复、状态告警与人工接管。先做统一播控与诊断，再按现场设备需求接入 OSC、营业时段排程、PJLink 和其他外部协议。 |
+| 9. Windows 与 Linux 正式发布 | 5、6、7、8 | 在两套同平台部署中分别完成安装、制作、发布、实机投影拼接、长时间循环、重启恢复及工程升级回滚。将节目归档在两平台间迁移，重新绑定设备后复测。 |
+
+当前并行推进**展厅样例、节目文件与 Producer 编辑端**。编辑端先接入已有的节目打开、保存、校验和素材重链，同时推进时间线与舞台预览。现阶段用一台电脑、双窗口和两个 Runner 验证共享画面、循环和恢复逻辑。双投影接缝和各平台多机运行在取得设备后验收。
+
+按[内核算法与验证](functional-design.md#内核算法与验证)落实各阶段的可复现用例。时间线、解码与多输出先验证帧级行为，投影阶段先通过四角、网格和权重用例，再测实机重叠区。曲面与自动校准依赖 2D 基线和目标设备。
+
+采集、NDI／Spout、录制与离线导出在媒体和独立输出边界稳定后按场景接入。HAP、透明视频、3D／穹顶、直播接管、灯光像素映射和 VJ Deck 分别记录为待定能力，确认纳入发布范围后，再给出对应设备、依赖与验收标准。
+
+## 状态与发布证据
+
+| 当前已验证 | 下一轮需要验证 |
+| --- | --- |
+| 单机命令行 Director 能调度两个 Runner。已验证起播、暂停、跳转、停止、缓存哈希校验、素材就绪拦截及重启追帧。Linux 同机窗口的短片稳态采样最大帧差为 1 帧。多轨节目联调见下方记录。 | 实体屏绑定复测、自动分发、跨机器同步和故障恢复。 |
+| PNG/JPEG、原生 FFmpeg 视频解码和 MP4 音轨已接通。Linux 虚拟音频回环曾采样到 48–77 毫秒的音画起点差。Windows 已完成交叉编译和运行库打包。 | Windows 音画实机、目标输出容量和长时稳定性。回环数据仅作为当前测试记录。 |
+| Linux 与 Windows 发布目录能随附 FFmpeg。 [构建与打包](../packaging/README.md) | 正式安装器与干净环境安装、升级、回滚验收。 |
+| 节目文件 v1 保存层、Cue 和逻辑投影裁切。已在 Linux Producer 验证从空窗口新建、导入 PNG 和 MP4、追加 Cue、保存和重开，以及双投影布局、校验与重链。舞台预览已验证 PNG 到 MP4 的切点与视频双向定位。时间线已实测同轨移动、两端裁剪、分割、精确入点、撤销重做、冲突拒绝和保存重开。素材库已实测缩略图、改名、搜索及拖入新轨道的指定帧。Producer、Director、Runner 均纳入 Linux 和 Windows 的打包目录。 | 场馆文件、自动保存与备份。双投影节目待接入循环与物理输出。Windows 桌面交互待实机验证。 |
+
+每项对照保留参考版本、平台与硬件、素材、操作步骤、预期行为、测量方法与实际结果。源码证据对应待实测项。发布前按承诺场景确定节点与通道数量、媒体规格、最大帧差、音画偏差、连续运行时长、资源预算和恢复时间。在目标硬件录制物理输出，区分节目帧一致和显卡输出帧锁。 [WATCHOUT 时间同步](https://docs.dataton.com/guide/watchout/network-setup/time-synchronization.html)
+
+时间线管理增量验收使用 30 fps、9600 帧、两轨的测试节目，参考 Ghost Arcade `2f1f70a901ae` 与 Splash `7e6d9fab384a`。Linux X11 桌面已验证放大后标尺范围变化、滚动条平移、恢复全览、切换经过时间标尺、跨轨拖放并保存、一次撤销恢复原轨道，以及删除片段后同轨后续内容前移。Windows 交叉构建已通过。两款参考软件的同素材界面对照和 Windows 桌面操作待实测。
+
+轨道管理的 Linux X11 验收使用两轨、两张纯色图片。确认默认叠放、临时独显、隐藏上层、拖动排序及撤销时的舞台像素；确认锁定轨拒绝跨轨拖入和粘贴，折叠改变轨道高度，排序、锁定、隐藏、颜色和折叠可保存重开。现有单 Cue 正式播出链路用同一 Director 和 Runner 验证了可见测试图与隐藏黑场。[Ghost Arcade 轨道表头](ghost-arcade/src/lib/components/show/timeline/ShowTrackHeader.svelte) · [Ghost Arcade 表头交互](ghost-arcade/src/lib/components/show/timeline/ShowTrackHeaders.svelte)
+
+多轨播出使用参考版本 Ghost Arcade `2f1f70a901ae` 的轨道取帧和 Splash `7e6d9fab384a` 的定时队列。Linux X11 的节目由背景、两路逻辑裁切及一条隐藏轨构成。初始帧验证同一个 MP4 在两轨同时使用不同源入点，检查第 25 帧为空白黑场、第 40 帧切换两路视频、第 69 帧回到底图；重启 Runner 后恢复到第 40 帧，并核对 Producer 和 Runner 的起始画面一致。清空缓存后验证 Director 在素材就绪前拒绝 Play。音频用样本级测试验证跨轨混音、源入点和空白静音。Windows 交叉构建已通过，Windows 桌面和多轨音频实机待实测，逻辑裁切尚待绑定独立物理屏。 [Ghost Arcade 轨道求值](ghost-arcade/src/lib/show/tracks/showTrackEval.ts) · [Splash 播放队列](splash/src/image/queue.cpp)
+
+标记与循环验收使用 30 fps、600 帧的测试图节目。在 Linux X11 标尺第 280 帧创建标记、改名并拖到第 285 帧，核对 Cue 的出点吸附到该帧，再用 Alt 绕过吸附。将工作区设为第 150 到 194 帧并保存，确认 Producer 预览反复从区间末端回到起点，Director 与独立 Runner 上报的实际播放帧都在 `[150,195)` 内并发生回绕。用 30000/1001 帧率验证多次循环的画面和音频位置计算。Windows 交叉构建已通过，实机交互待验证。 [Ghost Arcade 标记与工作区](ghost-arcade/src/lib/components/ShowTimeline.svelte) · [Splash 循环](splash/src/image/queue.cpp)
+
+批量编辑验收使用三轨 30 fps 测试图节目。Linux X11 验证跨轨框选、Shift 加选、分组和解组、整组微移一帧、跨轨搬移及一次撤销。锁定其中一轨后，批量移动保持两段原位。批量删除使不同轨的后续片段分别前移 65 和 70 帧；相邻切点从 400 移到 414 帧后，外端仍为 330 和 490 帧。单元测试另验证重叠时原子拒绝、保存重开保留分组，以及滚动切点时视频源入点随剪辑位置变化。 [Ghost Arcade 跨轨编辑](ghost-arcade/src/lib/components/show/timeline/ShowTrackLanes.svelte) · [Ghost Arcade 切点工具](ghost-arcade/src/lib/components/show/timeline/editTools.ts)
+
+片段效果验收使用 30 fps、160 × 90 的红蓝 MP4 和绿色 PNG。在 Linux X11 中检查淡入中点、淡出中点、停止露出下层、末帧保持和源循环。交叉淡变在同轨读取一个 MP4 的不同源入点，Producer 和 Runner 的切点中心像素均为 RGB `(126, 0, 127)`。 [Ghost Arcade 轨道求值](ghost-arcade/src/lib/show/tracks/showTrackEval.ts) · [Splash 队列与源结束](splash/src/image/queue.cpp)
+
+分段用 30 fps、160 帧的测试图节目，四段起点为 0、20、45、90。Linux X11 通过 **Playback → Sections** 尝试添加重复起点并查看错误，再从 **Playback → Live** 打开本机 Runner。验证 Play 到第 44 帧同时让 Director 和 Runner 进入等待，GO 后在 `[45,90)` 回绕，第二次 GO 结束当前轮后进入第 90 帧起的片段。节目结束后用 **Jump to section** 跳回第 20 帧，再用 **End local show** 结束 Runner。34 项 Venom 测试通过，包含 30000/1001 帧率的分段时钟边界和音频样本淡变。
+
+参考基线为 Ghost Arcade `2f1f70a901ae`（2.2.4）和 Splash `7e6d9fab384a`（0.12.6）。Ghost Arcade 已执行 39 项轨道求值、编辑、分段和现场操作测试，并在 Linux Chromium 实际添加段落、设置 **Hold for GO**、播到段落末尾观察等待状态并操作 GO。Ghost Arcade 在等待时允许部分画面继续运行，Venom 当前保持段落末帧并静音。Ghost Arcade 网页端载入了同一绿色 PNG，同一 MP4 在该网页端报媒体格式错误，因此视频效果用源码与测试对照，Ghost Arcade 桌面版的视频实测待补。Splash 在 Linux X11 下用同一红蓝 MP4 和绿色 PNG 配置 0–2 秒视频、2–3 秒空隙、3–4 秒图片。采样窗口核对红、蓝、绿色画面。队列日志连续多轮记录视频结束、插入黑场、切入图片和重新回到视频。其余同素材参照操作、Windows 桌面、投影实机和音频设备长测待验收。 [Ghost Arcade 段落求值](ghost-arcade/src/lib/timeline/sections/sectionPlayer.ts) · [Splash 队列](splash/src/image/queue.cpp)
+
+Ghost Arcade 的剪刀、滑移、向后选择、Ripple 和 Roll 已接入 Producer 时间线工具菜单。本机预演音频使用与 Runner 相同的片段求值和混音。后续先推进物理屏绑定、双路独立全屏、四角与融合。时间线关键帧与曲线和独立音轨仍待接入。Splash 播放队列的单素材 Freerun 可在队列暂停时继续播放该素材，Venom 当前暂停和等待 GO 时使用共享节目帧。Freerun 尚待定义适用段落和多 Runner 同步方式。 [Ghost Arcade 编辑工具](ghost-arcade/src/lib/components/show/timeline/editTools.ts) · [Ghost Arcade 关键帧](ghost-arcade/src/lib/keyframes/easing.ts) · [Splash 播放队列界面](splash/src/controller/widget/widget_media.cpp)
+
+本轮在 Linux X11 用原生 Producer 直接拖动 Roll 切点，验证两段外端保持不变，再用 Ripple 拖出点，验证同轨后续片段一起移动且可一次撤销。用自制 440 Hz 音轨的 MP4，在隔离的 PipeWire 设备上验证 Producer 播放有声、暂停和停止静音、恢复有声。同一节目通过 **Playback → Live** 发布到本机 Runner，验证有声音输出，Director 在工作区 `[0,60)` 内发生回绕，GUI 可结束播出。36 项 Rust 测试、Clippy 和 Windows 交叉构建通过。Windows 音频及物理双投影实测待补。
+
+Linux X11 双路输出验收使用两个 800 × 900 的 RandR 虚拟显示区域。通过 Runner 的 **Outputs** 分别绑定、保存并打开两路，窗口几何为 `800x900+0+0` 和 `800x900+800+0`。用双色、全舞台素材验证左右仅显示自己的裁切，交叉淡变中点两窗都采到 RGB `(128, 0, 128)`。Runner 重启后加载已保存绑定并追到当前节目帧，移除右显示区域后右窗关闭、左窗继续出画。单屏 Windowed 双窗口也已核对左右画面。实际投影、四角变形及重叠区融合待验收。本轮验证范围为 Linux。 [Splash 显示器与全屏设置](splash/src/graphics/window.cpp)
+
+双屏绑定入口调整到 **Stage → Layout → Output routing**。在 Linux X11 的两块 RandR 虚拟屏上，从 Producer 配置并保存左右绑定，再启动本机节目并点 Play。Runner 在 Producer 后方时也能自动打开两路窗口，左右分别出红、蓝画面。按 Esc 能关闭单路，End local show 可结束 Runner。 [Ghost Arcade Screens 与投影设置](ghost-arcade/docs/TWO-PROJECTOR-CALIBRATION.md) · [Splash Window 配置](splash/src/graphics/window.cpp)
+
+从 Producer 启动本机节目后，Runner 总览保持隐藏。用 Linux X11 双虚拟屏确认两路输出在 Play 后打开，并在下一段互换红蓝裁切。移除右侧显示区域后，右窗单独关闭，Producer 的 **Live** 面板显示告警，点击 **End local show** 后左窗关闭。独立启动 Runner 的总览及 **Outputs** 手动操作也通过复验。
+
+屏幕管理以 Ghost Arcade 的 Screens 和 Splash 的 Window 对象为源码对照。在 Linux X11 中从零屏幕项目添加两块 80 × 90 裁切，验证命名、编辑、复制、删除和保存，预览右屏取到蓝色。将左屏绑到 RandR 显示区域、右屏设为 **Virtual screen**，实际 Play 后从两个窗口分别采到红、蓝，Esc 关闭左屏，End local show 关闭右屏。另通过独立 Runner 验证同一桌面上两路虚拟窗口，以及 X11 全屏裁切、重连和交叉淡变。37 项 Rust 测试及 Clippy 通过，实体投影机和这两个参考软件的同流程实测待补。 [屏幕管理与设备绑定](functional-design.md#屏幕管理与设备绑定)
+
+舞台画布验收使用 160 × 90 的双色节目和八块屏幕。在 Linux X11 原生界面调高列表显示八个条目，拖动 Alpha 使右缘吸附到 Bravo 左缘，拖上边手柄后核对底边不动。Esc 保留拖动前坐标，一次 Undo 恢复整个尺寸操作。检查 1 px 和 10 px 微移、重叠屏右键菜单以及 Preview 与 Layout 的缩放、平移和 Fit。 [画布操作与参考实现](functional-design.md#舞台画布操作)
+
+当前 **Layout** 把主画布设置移到顶部，左栏全高显示屏幕，新增或双击编辑时打开属性对话框。Linux X11 实测空项目先设置 320 × 180 画布，再创建两块屏，核对第二屏的默认位置、虚拟屏绑定、取消编辑以及拒绝越界缩小画布。拖动松手后采样 118 次旧位置像素，持续显示背景。38 项 Rust 测试与 Clippy 通过。异形轮廓、模型导入和空间投影取像依据 Ghost Arcade `2f1f70a` 与 Splash `7e6d9fa` 源码梳理，同流程参考软件与实体设备验收待补。 [异形面及三维投影](functional-design.md#异形面及三维投影)
+
+质量测试沿用 Ghost Arcade 的思路记录固定种子、操作序列、断言和可重放故障。分别运行持续播出与反复编辑切换场景，在同一检查点记录帧率、掉帧、GPU 时间和内存。校准用例参照 Splash 保存测试图、控制点和恢复后的输出。 [Ghost Arcade 长测](ghost-arcade/docs/SOAK-TESTING.md) · [Splash 几何校准测试](splash/tests/integration_tests/test_cases/test_geometric_calibrator.py)
+
+Linux X11 验证项目首页在重启后显示最近打开的两个项目，点击条目打开并更新排序，移除历史后项目文件仍在。验证 Producer 在运行中切换中英文，重启保留简体中文，再切回英文仍可操作编辑器。内置字体覆盖简体中文词库使用的汉字。39 项 Rust 测试及 Clippy 通过。 [项目首页与界面语言](functional-design.md#项目首页与界面语言)
+
+舞台素材排版在 Linux X11 用 160 × 90 双色节目验收。把蓝色片段从左侧拖到右侧，拖右边手柄改变宽度，在属性面板精确输入 X 为 95，核对保存后左路为红、右路为蓝。Esc 取消拖动；从素材库拖入舞台创建新轨道和片段，一次 Undo 同时移除。另一组节目让交叉淡变的两个片段分别位于左右屏，中点采样为 RGB `(128,0,0)` 与 `(0,0,128)`。40 项 Rust 测试通过，Windows 与实体设备实测待补。 [舞台素材排版](functional-design.md#舞台素材排版)
+
+Linux X11 验证从 **Project → Settings** 打开分类对话框，在 **Stage canvas** 将 160 × 90 画布改为 320 × 180，保存后 Preview 与 Layout 显示同一尺寸，原有输出裁切坐标不变。尝试将宽度改为 64 时，设置页提示屏幕越界并保留已保存的画布。40 项 Rust 测试及 Clippy 通过。 [主画布、视图与输出尺寸](functional-design.md#主画布视图与输出尺寸)
+
+### 二维异形面验收
+
+Producer 已交付 **舞台 → 投影面** 和 **布局 → 屏幕 → 输出遮罩**。布局采用二维正视图。形状与路由随节目保存，舞台预览和 Runner 复用同一套轮廓渲染。 [二维异形面编辑](functional-design.md#二维异形面编辑)
+
+Linux X11 在 Xvfb 使用两块虚拟屏和 320 × 180 网格 MP4。通过 Ribbon 创建拱形，拖动拱顶，选中时间线片段后在 Inspector 绑定拱形并保存。采样舞台预览，确认轮廓外为黑、轮廓内显示视频。随后给右路添加矩形遮挡，保存后从 **Live** 启动本机 Runner。左路轮廓内的视频及轮廓外的黑场符合预期，右路遮挡内部为黑、遮挡外继续显示视频。另用图形界面验证沿曲线插点、Esc 取消节点拖动、绘制挖孔、羽化保存及从素材库拖到异形面生成带绑定的片段。自动测试覆盖插点保持曲线、孔洞和羽化像素、删除投影面后的引用清理与撤销、保存重开。44 项 Rust 测试及 Clippy 通过。
+
+Linux X11 复验从屏幕列表和布局画布的右键菜单打开遮罩弹窗。在 7680 × 4320 舞台和两块 3840 × 4320 屏幕的节目上，验证拖动预览随形状移动、Esc 取消拖动、修改保存与重开，以及左路保持原配置。验证新增投影面后状态提示未绑定，选中片段并点击「应用到所选片段」后轮廓外变黑。46 项 Rust 测试及 Clippy 通过。
+
+设计对照为 Ghost Arcade `2f1f70a`、Splash `7e6d9fa` 和 WATCHOUT 7 遮罩文档。三套参考软件同流程、实体投影及 Windows 尚待实测。网格校正和三维场景另行排期。
+
+## 当前联调命令
+
+在工程根目录执行 `./start.sh` 打开 Producer，也可以直接载入双投影样例。
+
+```bash
+./start.sh resource/examples/exhibition-dual-projector.venom.json
+```
+
+在舞台选择 Layout 查看两路裁切及重叠区，点击或拖动时间线检查各帧的活动 Cue。用 **Open** 载入其他节目，**Validate** 校验文件与素材，素材路径失效时用 **Locate** 重链相同内容，再用 **Save** 保存更改。
+
+顶部 Ribbon 当前提供 **Project**、**Edit**、**Playback** 和 **View**。项目操作在 Project，素材导入和逐帧定位在 Edit，本机舞台预览、分段编辑和 Live 播控在 Playback，面板显隐和恢复布局在 View。拖动时间线上沿的分隔条可调整 Dock 高度。后续标签与分组见[菜单规划](functional-design.md#producer-ribbon-菜单)。
+
+首次编辑可直接从窗口完成。
+
+1. 点击 **New project…**，选择目录并输入节目名。节目文件会在该目录创建。
+2. 在 **Media library** 点击 **Import…**，选择 MP4、MOV、PNG 或 JPEG。拖动缩略图到轨道上的目标帧，也可选中素材后用 **Append cue** 追加到第一轨末尾。图片默认 5 秒，视频按媒体时长换算成节目帧。可用 **Search media** 查找素材，或用 **Rename…** 修改显示名。
+3. 在 **Edit** 用 **Add track** 新建轨道，用 **Delete** 删除选中的 Cue。点击 Cue 后，拖动本体移动，拖动两端裁剪；也可在 Inspector 输入起点、时长和素材入点后点击 **Apply**。将播放头放在 Cue 内，使用 **Split**，并用 **Undo** 或 **Redo** 核对编辑。
+4. 用 **Playback** 的播放、暂停和停止预演；停止会回到首帧。点击 **Save**，再用 **Open** 重开并定位到相同帧核对。
+
+舞台的 **Preview** 显示当前帧及各层内容，**Layout** 显示输出裁切与重叠。Producer 本地预演目前输出画面，正式播出继续由 Runner 负责。新建与素材库布局参考 Ghost Arcade，打开和保存工程参考 Splash。 [Ghost Arcade 新建](ghost-arcade/src/App.svelte) · [Ghost Arcade 素材库](ghost-arcade/src/lib/components/MediaTray.svelte) · [Splash 工程菜单](splash/src/controller/controller_gui.cpp)
+
+启动脚本默认复用本地构建，缺少程序时用 Cargo 编译。修改源码后用 Cargo 重新构建。需要运行已有发布包时，可通过 `VENOM_BIN_DIR` 指向打包目录。
+
+节目文件 v1 可由命令行创建色条、MP4 或 PNG/JPEG 单 Cue 样例，也可播出 Producer 编排的多轨节目。以下示例使用已构建的 `venom-director`。创建节目时，可把素材放在节目文件同目录或其子目录，以相对路径保存。重链要求新位置的文件内容与原 SHA-256 一致。
+
+```bash
+venom-director init-project show.venom.json clip.mp4
+venom-director validate-project show.venom.json
+venom-director relink-asset show.venom.json media-1 media/clip.mp4
+venom-director serve-project show.venom.json
+venom-director validate-project resource/examples/exhibition-dual-projector.venom.json
+```
+
+只有在素材移到新位置后才需要执行重链命令。启动后按 Director 打印的文件名准备 Runner 缓存。Runner 验证所用素材的哈希，全部就绪后 Director 接受 Play。[双投影节目样例](examples/exhibition-dual-projector.venom.json)可用来联调逻辑裁切与重叠区域，多轨节目需要支持节目清单的新版 Runner。
+
+构建前按[打包说明](../packaging/README.md)准备开发依赖。Director 是播出调度服务，负责节目时间、播放命令和节点就绪。Producer 可以独立编辑；需要集群联调时，在不同终端启动 Director 与各 Runner。
+
+```bash
+cargo test --locked
+cargo build --locked --features desktop --bins
+
+target/debug/venom-director serve
+target/debug/venom-runner runner-a 127.0.0.1:7320 target/cache/runner-a
+target/debug/venom-runner runner-b 127.0.0.1:7320 target/cache/runner-b
+```
+
+在另一个终端执行 `target/debug/venom-director status` 查询节点，两个节点就绪后把 `status` 换成 `play`、`pause`、`seek 300` 或 `stop`。当前 Director 监听回环地址，每条命令约 300 毫秒后生效。
+
+用 `target/debug/venom-director serve-video path/to/clip.mp4` 或 `target/debug/venom-director serve-image path/to/still.png 10` 联调真实素材。按 Director 打印的文件名，把素材复制到两个 Runner 缓存目录。带音轨视频只给一个 Runner 加 `--audio`。省略 Director 地址可单独打开本机色条测试窗口。

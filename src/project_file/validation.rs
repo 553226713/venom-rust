@@ -1,0 +1,174 @@
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+};
+
+use crate::{
+    asset_manager::cache_filename,
+    model::{AssetRef, Project},
+};
+
+pub fn validate(project: &Project) -> io::Result<()> {
+    if project.format_version != Project::FORMAT_VERSION {
+        return Err(invalid(format!(
+            "Unsupported project version {}",
+            project.format_version
+        )));
+    }
+    if project.id.trim().is_empty() || project.name.trim().is_empty() {
+        return Err(invalid("Project ID and name are required"));
+    }
+    let mut markers = HashSet::new();
+    for marker in &project.timeline_settings.markers {
+        add_id(&mut markers, &marker.id, "marker")?;
+        if marker.name.trim().is_empty() {
+            return Err(invalid("Marker name is required"));
+        }
+    }
+    if project
+        .timeline_settings
+        .work_area
+        .is_some_and(|area| area.start >= area.end)
+    {
+        return Err(invalid("Timeline range end must be after the start"));
+    }
+
+    let mut section_ids = HashSet::new();
+    let mut last_start = None;
+    for section in &project.timeline_settings.sections {
+        add_id(&mut section_ids, &section.id, "section")?;
+        if section.name.trim().is_empty()
+            || last_start.is_some_and(|start| start >= section.start_frame)
+        {
+            return Err(invalid(
+                "Sections require a name and distinct, ascending start frames",
+            ));
+        }
+        last_start = Some(section.start_frame);
+    }
+
+    let mut assets = HashSet::new();
+    for asset in &project.assets {
+        add_id(&mut assets, &asset.id, "asset")?;
+        if asset.name.trim().is_empty() || asset.source.as_os_str().is_empty() {
+            return Err(invalid(format!(
+                "Asset {:?} needs a name and source file",
+                asset.id
+            )));
+        }
+        let valid_hash = match &asset.content {
+            AssetRef::Media { id } => cache_filename(id, "mp4").is_some(),
+            AssetRef::Image { id, format } => cache_filename(id, format.extension()).is_some(),
+            AssetRef::TestPattern => false,
+        };
+        if !valid_hash {
+            return Err(invalid(format!(
+                "Asset {:?} requires a media SHA-256",
+                asset.id
+            )));
+        }
+    }
+
+    let mut surfaces = HashSet::new();
+    for shape in &project.stage.surfaces {
+        add_id(&mut surfaces, &shape.id, "projection surface")?;
+        shape.validate()?;
+    }
+    let mut outputs = HashSet::new();
+    for output in &project.stage.outputs {
+        add_id(&mut outputs, &output.id, "output")?;
+        let mut masks = HashSet::new();
+        for mask in &output.masks {
+            add_id(&mut masks, &mask.id, "output mask")?;
+            mask.validate()?;
+        }
+        if !project.stage.contains(output) {
+            return Err(invalid(format!(
+                "Output {:?} exceeds the stage bounds",
+                output.id
+            )));
+        }
+    }
+
+    let mut layers = HashSet::new();
+    let mut cues = HashSet::new();
+    let mut groups = HashMap::<&str, usize>::new();
+    for layer in &project.layers {
+        if let Some(placement) = layer.settings.placement {
+            placement.validate()?;
+        }
+        add_id(&mut layers, &layer.id, "layer")?;
+        let mut previous_end = 0;
+        for cue in &layer.cues {
+            if let Some(placement) = cue.placement {
+                placement.validate()?;
+            }
+            add_id(&mut cues, &cue.id, "cue")?;
+            if let Some(group) = cue.group_id.as_deref() {
+                if group.trim().is_empty() {
+                    return Err(invalid("Cue group ID must not be empty"));
+                }
+                *groups.entry(group).or_default() += 1;
+            }
+            if cue.start_frame < previous_end {
+                return Err(invalid(format!(
+                    "Cue {:?} overlaps its predecessor or is out of order on layer {:?}",
+                    cue.id, layer.id
+                )));
+            }
+            previous_end = cue
+                .start_frame
+                .checked_add(cue.duration_frames.get())
+                .ok_or_else(|| invalid(format!("Cue {:?} exceeds the timeline range", cue.id)))?;
+            if cue
+                .source_in_frame
+                .checked_add(cue.duration_frames.get() - 1)
+                .is_none()
+            {
+                return Err(invalid(format!(
+                    "Cue {:?} exceeds the source frame range",
+                    cue.id
+                )));
+            }
+            if let Some(id) = &cue.asset_id
+                && !assets.contains(id.as_str())
+            {
+                return Err(invalid(format!(
+                    "Cue {:?} refers to unknown asset {id:?}",
+                    cue.id
+                )));
+            }
+            if let Some(id) = &cue.surface_id
+                && !surfaces.contains(id.as_str())
+            {
+                return Err(invalid(format!(
+                    "Cue {:?} refers to unknown projection surface {id:?}",
+                    cue.id
+                )));
+            }
+            if let Some(id) = &cue.output_id
+                && !outputs.contains(id.as_str())
+            {
+                return Err(invalid(format!(
+                    "Cue {:?} refers to unknown output {id:?}",
+                    cue.id
+                )));
+            }
+        }
+    }
+    if groups.values().any(|members| *members < 2) {
+        return Err(invalid("A cue group needs at least two members"));
+    }
+    Ok(())
+}
+
+fn add_id<'a>(ids: &mut HashSet<&'a str>, id: &'a str, kind: &str) -> io::Result<()> {
+    if id.trim().is_empty() || !ids.insert(id) {
+        return Err(invalid(format!("Empty or duplicate {kind} ID {id:?}")));
+    }
+    Ok(())
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}

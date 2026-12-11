@@ -1,0 +1,136 @@
+use eframe::egui::{self, Color32, vec2};
+use venom::localization::tr;
+use venom::{
+    model::StageOutput,
+    runner::{ClusterContent, ClusterScene},
+};
+
+use super::{
+    frame_texture::FrameTexture,
+    layer_geometry::LayerGeometry,
+    scene_blend::{BlendImage, SceneBlend},
+    scene_geometry::{draw_pattern, fit_stage},
+};
+
+#[derive(Default)]
+pub struct RunnerScene {
+    blend: SceneBlend,
+    textures: Vec<FrameTexture>,
+    masks: crate::shape_mask::OutputMask,
+}
+
+impl RunnerScene {
+    pub fn draw(&mut self, ui: &mut egui::Ui, scene: &ClusterScene, error: Option<&str>) {
+        self.render(ui, scene, None, error);
+    }
+
+    pub fn draw_output(&mut self, ui: &mut egui::Ui, scene: &ClusterScene, output: &StageOutput) {
+        self.render(ui, scene, Some(output), None);
+    }
+
+    fn render(
+        &mut self,
+        ui: &mut egui::Ui,
+        scene: &ClusterScene,
+        output: Option<&StageOutput>,
+        error: Option<&str>,
+    ) {
+        let (viewport, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+        let painter = ui.painter_at(viewport);
+        painter.rect_filled(viewport, 0, Color32::BLACK);
+        let (canvas, view, scale) = fit_stage(viewport, &scene.program.stage, output);
+        let painter = painter.with_clip_rect(view);
+        self.textures
+            .resize_with(scene.layers.len(), FrameTexture::default);
+        self.blend.trim(scene.layers.len());
+        let pending = scene
+            .layers
+            .iter()
+            .any(|layer| matches!(layer.content, ClusterContent::Unavailable));
+        let stage = &scene.program.stage;
+        let pixels = [stage.width.get() as usize, stage.height.get() as usize];
+        let mut layers = scene.layers.iter().enumerate();
+        while let Some((index, layer)) = layers.next() {
+            let geometry =
+                LayerGeometry::new(canvas, scale, layer.output.as_ref(), layer.placement);
+            if layer.blend_outgoing
+                && let Some((_, incoming)) = layers.next()
+            {
+                self.blend.draw(
+                    &painter,
+                    [
+                        geometry,
+                        LayerGeometry::new(
+                            canvas,
+                            scale,
+                            incoming.output.as_ref(),
+                            incoming.placement,
+                        ),
+                    ],
+                    index,
+                    [blend_image(&layer.content), blend_image(&incoming.content)],
+                    [layer.gain, incoming.gain],
+                    (
+                        [layer.surface.as_ref(), incoming.surface.as_ref()],
+                        canvas,
+                        pixels,
+                    ),
+                );
+                continue;
+            }
+            if let Some(shape) = &layer.surface {
+                self.blend.draw(
+                    &painter,
+                    [geometry; 2],
+                    index,
+                    [blend_image(&layer.content), BlendImage::Transparent],
+                    [layer.gain, 0.0],
+                    ([Some(shape), None], canvas, pixels),
+                );
+                continue;
+            }
+            let painter = painter.with_clip_rect(geometry.bounds());
+            let gain = layer.gain * geometry.opacity;
+            match &layer.content {
+                ClusterContent::TestPattern => draw_pattern(&painter, geometry.area, gain),
+                ClusterContent::Frame(frame) => self.textures[index].draw_fitted(
+                    &painter,
+                    geometry.area,
+                    frame,
+                    gain,
+                    geometry.fit,
+                ),
+                ClusterContent::Unavailable | ClusterContent::Transparent => {}
+            }
+        }
+        if let Some(output) = output {
+            self.masks.draw(
+                &painter,
+                view,
+                &output.masks,
+                [output.width.get() as usize, output.height.get() as usize],
+            );
+        }
+        if pending && output.is_none() {
+            let message = error.unwrap_or(tr("Preparing programme media…"));
+            let label = painter.layout(
+                message.to_owned(),
+                egui::FontId::proportional(13.0),
+                Color32::WHITE,
+                (canvas.width() - 20.0).max(1.),
+            );
+            let rect = egui::Align2::LEFT_BOTTOM
+                .anchor_size(canvas.left_bottom() + vec2(9.0, -9.0), label.size());
+            painter.rect_filled(rect.expand(5.0), 2.0, Color32::BLACK);
+            painter.galley(rect.min, label, Color32::WHITE);
+        }
+    }
+}
+
+fn blend_image(content: &ClusterContent) -> BlendImage {
+    match content {
+        ClusterContent::TestPattern => BlendImage::Pattern,
+        ClusterContent::Frame(frame) => BlendImage::Media(frame.clone()),
+        _ => BlendImage::Transparent,
+    }
+}
