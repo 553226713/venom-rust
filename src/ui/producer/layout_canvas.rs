@@ -3,13 +3,15 @@ use eframe::egui::{
 };
 use venom::localization::tr;
 use venom::{
-    model::{Stage, StageOutput},
-    producer::ScreenEdit,
+    model::{CalibrationError, ScreenWarpMode, Stage, StageOutput},
+    producer::{PreviewFrame, ScreenEdit},
 };
 
 use super::{
-    crop_handle::CropHandle, layout_routing::LayoutRouting, layout_screens::LayoutScreens,
-    scene_geometry::output_rect, screen_drag::ScreenDrag, stage_view::output_color,
+    calibration_drag::CalibrationDrag, calibration_handle::CalibrationHandle,
+    calibration_nudge::nudge_point, crop_handle::CropHandle, layout_calibration,
+    layout_routing::LayoutRouting, layout_screens::LayoutScreens, scene_geometry::output_rect,
+    screen_drag::ScreenDrag, stage_preview::StagePreviewRenderer, stage_view::output_color,
     stage_viewport::StageViewport, theme,
 };
 
@@ -19,10 +21,15 @@ const OVERLAP: Color32 = theme::WARNING;
 pub struct LayoutCanvas {
     pub viewport: StageViewport,
     drag: Option<(Pos2, ScreenDrag)>,
+    corner_drag: Option<(Pos2, CalibrationDrag)>,
+    selected_handle: Option<CalibrationHandle>,
+    selected_screen: Option<String>,
+    error: Option<CalibrationError>,
     menu_at: Option<Pos2>,
 }
 
 impl LayoutCanvas {
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         ui: &mut egui::Ui,
@@ -30,56 +37,104 @@ impl LayoutCanvas {
         screens: &mut LayoutScreens,
         routing: &LayoutRouting,
         editable: bool,
+        renderer: &mut StagePreviewRenderer,
+        frames: &[PreviewFrame<'_>],
+        stage_pixels: [usize; 2],
     ) -> Option<ScreenEdit> {
-        let (painter, canvas, scale, response) =
-            self.viewport
-                .draw(ui, stage, None, (true, false, self.drag.is_some()))?;
+        let (painter, canvas, scale, response) = self.viewport.draw(
+            ui,
+            stage,
+            None,
+            (
+                true,
+                false,
+                self.drag.is_some() || self.corner_drag.is_some(),
+            ),
+        )?;
+        if self.selected_screen != screens.selected {
+            self.selected_handle = None;
+            self.selected_screen = screens.selected.clone();
+        }
         let mut edit = None;
         let mut proposed = None;
         if !editable || ui.input(|i| i.key_pressed(Key::Escape)) {
             self.drag = None;
+            self.corner_drag = None;
+            self.selected_handle = None;
+            self.error = None;
         }
         if editable && !self.viewport.panning() {
-            let hit = |pos| target_at(stage, canvas, scale, screens.selected.as_deref(), pos);
+            let selected = screens.selected.clone();
+            let hit = |pos| target_at(stage, canvas, scale, selected.as_deref(), pos);
             if response.drag_started_by(PointerButton::Primary)
                 && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-                && let Some((screen, handle)) = hit(origin)
+                && let Some(target) = hit(origin)
             {
                 response.request_focus();
-                screens.select(Some(screen.id.clone()));
-                self.drag = Some((
-                    origin,
-                    ScreenDrag {
-                        original: screen.clone(),
-                        handle,
-                        scale,
-                    },
-                ));
+                match target {
+                    LayoutHit::Crop(screen, handle) => {
+                        screens.select(Some(screen.id.clone()));
+                        self.corner_drag = None;
+                        self.drag = Some((
+                            origin,
+                            ScreenDrag {
+                                original: screen.clone(),
+                                handle,
+                                scale,
+                            },
+                        ));
+                    }
+                    LayoutHit::Calibration(screen, handle) => {
+                        screens.select(Some(screen.id.clone()));
+                        self.selected_handle = Some(handle);
+                        self.selected_screen = Some(screen.id.clone());
+                        self.drag = None;
+                        let view = output_rect(canvas, scale, screen);
+                        self.corner_drag = Some((
+                            origin,
+                            CalibrationDrag::new(screen.clone(), handle, view, origin),
+                        ));
+                    }
+                }
+                self.error = None;
                 ui.ctx().request_repaint();
             } else if response.double_clicked()
-                && let Some((screen, _)) = response.interact_pointer_pos().and_then(hit)
+                && let Some(target) = response.interact_pointer_pos().and_then(hit)
             {
-                screens.open_properties(screen, routing);
+                screens.open_properties(target.screen(), routing);
             } else if response.clicked() && !ui.input(|i| i.key_down(Key::Space)) {
                 response.request_focus();
-                screens.select(
-                    response
-                        .interact_pointer_pos()
-                        .and_then(hit)
-                        .map(|(screen, _)| screen.id.clone()),
-                );
+                if let Some(target) = response.interact_pointer_pos().and_then(hit) {
+                    self.selected_handle = match target {
+                        LayoutHit::Calibration(_, handle) => Some(handle),
+                        LayoutHit::Crop(..) => None,
+                    };
+                    self.selected_screen = Some(target.screen().id.clone());
+                    screens.select(Some(target.screen().id.clone()));
+                } else {
+                    self.selected_handle = None;
+                    self.selected_screen = None;
+                    screens.select(None);
+                }
                 ui.ctx().request_repaint();
             } else if response.secondary_clicked() {
                 self.menu_at = response.interact_pointer_pos();
-                screens.select(
-                    self.menu_at
-                        .and_then(hit)
-                        .map(|(screen, _)| screen.id.clone()),
-                );
+                if let Some(target) = self.menu_at.and_then(hit) {
+                    self.selected_handle = match target {
+                        LayoutHit::Calibration(_, handle) => Some(handle),
+                        LayoutHit::Crop(..) => None,
+                    };
+                    self.selected_screen = Some(target.screen().id.clone());
+                    screens.select(Some(target.screen().id.clone()));
+                } else {
+                    self.selected_handle = None;
+                    self.selected_screen = None;
+                    screens.select(None);
+                }
             } else if !ui.input(|i| i.key_down(Key::Space))
-                && let Some((_, handle)) = response.hover_pos().and_then(hit)
+                && let Some(target) = response.hover_pos().and_then(hit)
             {
-                ui.ctx().set_cursor_icon(handle.cursor());
+                ui.ctx().set_cursor_icon(target.cursor());
             }
 
             if let Some((origin, drag)) = &self.drag {
@@ -102,6 +157,46 @@ impl LayoutCanvas {
                 }
                 if !down {
                     self.drag = None;
+                }
+            } else if let Some((_origin, drag)) = &self.corner_drag {
+                let (pos, down) = ui.input(|i| {
+                    (
+                        i.pointer.interact_pos(),
+                        i.pointer.button_down(PointerButton::Primary),
+                    )
+                });
+                if let Some(pos) = pos {
+                    let draft = drag.update(pos);
+                    let validation = draft
+                        .calibration
+                        .as_ref()
+                        .map_or(Err(CalibrationError::Degenerate), |calibration| {
+                            calibration.validate_geometry()
+                        });
+                    if response.drag_stopped_by(PointerButton::Primary) {
+                        let commit = draft
+                            .calibration
+                            .as_ref()
+                            .map_or(Err(CalibrationError::Degenerate), |calibration| {
+                                calibration.validate()
+                            });
+                        if commit.is_ok() {
+                            edit = Some(ScreenEdit::Calibrate {
+                                id: draft.id.clone(),
+                                calibration: draft.calibration.clone(),
+                            });
+                            self.error = None;
+                        } else {
+                            self.error = commit.err();
+                        }
+                    } else {
+                        ui.ctx().set_cursor_icon(drag.handle().cursor());
+                        self.error = validation.err();
+                    }
+                    proposed = Some(draft);
+                }
+                if !down {
+                    self.corner_drag = None;
                 }
             } else if response.has_focus() && !response.dragged() {
                 ui.memory_mut(|memory| {
@@ -147,14 +242,32 @@ impl LayoutCanvas {
                         .iter()
                         .find(|screen| Some(&screen.id) == screens.selected.as_ref())
                 {
-                    let movement = ScreenDrag {
-                        original: screen.clone(),
-                        handle: CropHandle::MOVE,
-                        scale: 1.0,
-                    };
-                    let draft = movement.crop(stage, nudge, false);
-                    if draft != *screen {
-                        edit = Some(ScreenEdit::Update(draft));
+                    let mut handled = false;
+                    if let Some(handle) = self.selected_handle {
+                        match nudge_point(screen, handle, output_rect(canvas, scale, screen), nudge)
+                        {
+                            Ok(Some(draft)) => {
+                                edit = Some(draft);
+                                self.error = None;
+                                handled = true;
+                            }
+                            Ok(None) => handled = true,
+                            Err(error) => {
+                                self.error = Some(error);
+                                handled = true;
+                            }
+                        }
+                    }
+                    if !handled {
+                        let movement = ScreenDrag {
+                            original: screen.clone(),
+                            handle: CropHandle::MOVE,
+                            scale: 1.0,
+                        };
+                        let draft = movement.crop(stage, nudge, false);
+                        if draft != *screen {
+                            edit = Some(ScreenEdit::Update(draft));
+                        }
                     }
                 }
             }
@@ -201,7 +314,7 @@ impl LayoutCanvas {
                 }
             });
         }
-        draw_layout(
+        draw_layout_background(
             &painter,
             canvas,
             scale,
@@ -209,7 +322,61 @@ impl LayoutCanvas {
             screens.selected.as_deref(),
             proposed.as_ref(),
         );
+        draw_layout_content(
+            &painter,
+            canvas,
+            scale,
+            stage,
+            screens.selected.as_deref(),
+            proposed.as_ref(),
+            renderer,
+            frames,
+            stage_pixels,
+        );
+        draw_layout_overlays(
+            &painter,
+            canvas,
+            scale,
+            stage,
+            screens.selected.as_deref(),
+            proposed.as_ref(),
+        );
+        if let Some(error) = self.error {
+            let message = tr(error.message());
+            let galley = painter.layout_no_wrap(
+                message.to_owned(),
+                FontId::proportional(13.0),
+                theme::ERROR,
+            );
+            let rect = Rect::from_center_size(
+                pos2(canvas.center().x, canvas.bottom() - 18.0),
+                galley.size() + vec2(16.0, 8.0),
+            );
+            painter.rect_filled(rect, 4, Color32::from_rgb(43, 29, 29));
+            painter.galley(rect.min + vec2(8.0, 4.0), galley, theme::ERROR);
+        }
         edit
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LayoutHit<'a> {
+    Crop(&'a StageOutput, CropHandle),
+    Calibration(&'a StageOutput, CalibrationHandle),
+}
+
+impl<'a> LayoutHit<'a> {
+    fn screen(self) -> &'a StageOutput {
+        match self {
+            Self::Crop(screen, _) | Self::Calibration(screen, _) => screen,
+        }
+    }
+
+    fn cursor(self) -> egui::CursorIcon {
+        match self {
+            Self::Crop(_, handle) => handle.cursor(),
+            Self::Calibration(_, handle) => handle.cursor(),
+        }
     }
 }
 
@@ -219,13 +386,38 @@ fn target_at<'a>(
     scale: f32,
     selected: Option<&str>,
     point: Pos2,
-) -> Option<(&'a StageOutput, CropHandle)> {
+) -> Option<LayoutHit<'a>> {
     if let Some(screen) = stage
         .outputs
         .iter()
         .find(|screen| Some(screen.id.as_str()) == selected)
     {
         let rect = output_rect(canvas, scale, screen);
+        if let Some(calibration) = &screen.calibration {
+            let handles: Vec<_> = match calibration.mode {
+                ScreenWarpMode::Corners => CalibrationHandle::CORNERS.to_vec(),
+                ScreenWarpMode::Mesh => calibration.mesh.as_ref().map_or_else(Vec::new, |mesh| {
+                    (0..usize::from(mesh.rows))
+                        .flat_map(|row| {
+                            (0..usize::from(mesh.cols))
+                                .map(move |col| CalibrationHandle::Mesh { row, col })
+                        })
+                        .collect()
+                }),
+            };
+            if let Some(handle) = handles
+                .into_iter()
+                .filter(|handle| handle.position_for(rect, screen).distance_sq(point) <= 100.0)
+                .min_by(|a, b| {
+                    a.position_for(rect, screen)
+                        .distance_sq(point)
+                        .total_cmp(&b.position_for(rect, screen).distance_sq(point))
+                })
+            {
+                return Some(LayoutHit::Calibration(screen, handle));
+            }
+            return Some(LayoutHit::Crop(screen, CropHandle::MOVE));
+        }
         if let Some(handle) = CropHandle::EDGES
             .into_iter()
             .filter(|handle| handle.position(rect).distance_sq(point) <= 81.0)
@@ -235,7 +427,7 @@ fn target_at<'a>(
                     .total_cmp(&b.position(rect).distance_sq(point))
             })
         {
-            return Some((screen, handle));
+            return Some(LayoutHit::Crop(screen, handle));
         }
     }
     stage
@@ -243,10 +435,22 @@ fn target_at<'a>(
         .iter()
         .rev()
         .find(|screen| output_rect(canvas, scale, screen).contains(point))
-        .map(|screen| (screen, CropHandle::MOVE))
+        .map(|screen| LayoutHit::Crop(screen, CropHandle::MOVE))
 }
 
-fn draw_layout(
+fn layout_screens<'a>(stage: &'a Stage, proposed: Option<&'a StageOutput>) -> Vec<&'a StageOutput> {
+    stage
+        .outputs
+        .iter()
+        .map(|screen| {
+            proposed
+                .filter(|draft| draft.id == screen.id)
+                .unwrap_or(screen)
+        })
+        .collect()
+}
+
+fn draw_layout_background(
     painter: &egui::Painter,
     canvas: Rect,
     scale: f32,
@@ -266,15 +470,7 @@ fn draw_layout(
         painter.hline(canvas.x_range(), y, grid);
     }
 
-    let screens: Vec<_> = stage
-        .outputs
-        .iter()
-        .map(|screen| {
-            proposed
-                .filter(|draft| draft.id == screen.id)
-                .unwrap_or(screen)
-        })
-        .collect();
+    let screens = layout_screens(stage, proposed);
     let outputs: Vec<_> = screens
         .iter()
         .map(|output| output_rect(canvas, scale, output))
@@ -286,8 +482,63 @@ fn draw_layout(
         painter.rect_filled(
             *rect,
             0,
-            color.linear_multiply(if active { 0.26 } else { 0.11 }),
+            color.linear_multiply(if active { 0.16 } else { 0.08 }),
         );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_layout_content(
+    painter: &egui::Painter,
+    canvas: Rect,
+    scale: f32,
+    stage: &Stage,
+    selected: Option<&str>,
+    proposed: Option<&StageOutput>,
+    renderer: &mut StagePreviewRenderer,
+    frames: &[PreviewFrame<'_>],
+    stage_pixels: [usize; 2],
+) {
+    let screens = layout_screens(stage, proposed);
+    let selected = screens
+        .iter()
+        .position(|output| selected == Some(output.id.as_str()));
+    let mut order: Vec<_> = (0..screens.len())
+        .filter(|index| Some(*index) != selected)
+        .collect();
+    order.extend(selected);
+    for index in order {
+        renderer.draw(
+            painter,
+            canvas,
+            scale,
+            frames,
+            Some(screens[index]),
+            stage_pixels,
+            false,
+            false,
+            true,
+        );
+    }
+}
+
+fn draw_layout_overlays(
+    painter: &egui::Painter,
+    canvas: Rect,
+    scale: f32,
+    stage: &Stage,
+    selected: Option<&str>,
+    proposed: Option<&StageOutput>,
+) {
+    let screens = layout_screens(stage, proposed);
+    let outputs: Vec<_> = screens
+        .iter()
+        .map(|output| output_rect(canvas, scale, output))
+        .collect();
+
+    for (i, rect) in outputs.iter().enumerate() {
+        let color = output_color(i);
+        let active = selected == Some(stage.outputs[i].id.as_str());
         painter.rect_stroke(
             *rect,
             0,
@@ -343,11 +594,24 @@ fn draw_layout(
         .find(|(_, screen)| selected == Some(screen.id.as_str()))
     {
         let rect = outputs[index];
-        let color = output_color(index);
+        let output = screens[index];
+        let invalid = output
+            .calibration
+            .as_ref()
+            .is_some_and(|calibration| calibration.validate_geometry().is_err());
+        let color = if invalid {
+            theme::ERROR
+        } else {
+            output_color(index)
+        };
         painter.rect_stroke(rect, 0, Stroke::new(2.0, color), StrokeKind::Inside);
-        for handle in CropHandle::EDGES {
-            let point = handle.position(rect);
-            painter.rect_filled(Rect::from_center_size(point, vec2(8.0, 8.0)), 1, color);
+        if output.calibration.is_some() {
+            layout_calibration::draw(painter, rect, output, color);
+        } else {
+            for handle in CropHandle::EDGES {
+                let point = handle.position(rect);
+                painter.rect_filled(Rect::from_center_size(point, vec2(8.0, 8.0)), 1, color);
+            }
         }
     }
     if outputs.is_empty() {

@@ -91,6 +91,19 @@ pub fn output(ui: &mut Ui, stage: &Stage, output: &StageOutput, color: Color32) 
         );
         painter.rect_filled(crop, 1, color.linear_multiply(0.28));
         painter.rect_stroke(crop, 1, Stroke::new(2.0, color), egui::StrokeKind::Inside);
+        if let Some(calibration) = output.calibration.as_ref() {
+            let points: Vec<_> = calibration
+                .corners
+                .iter()
+                .map(|point| {
+                    Pos2::new(
+                        crop.left() + crop.width() * point.x,
+                        crop.top() + crop.height() * point.y,
+                    )
+                })
+                .collect();
+            painter.add(egui::Shape::closed_line(points, Stroke::new(1.5, color)));
+        }
         painter.text(
             rect.left_bottom() + vec2(0.0, 4.0),
             Align2::LEFT_BOTTOM,

@@ -1,10 +1,13 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use eframe::egui::{self, Align, Layout, RichText, vec2};
 use venom::{
     localization::{message, tr},
+    model::AssetCategory,
     producer::Document,
 };
 
-use super::{FolderFilter, MediaAction, MediaFilter, MediaLibrary, MediaSort, theme};
+use super::{FolderFilter, MediaAction, MediaLibrary, MediaSort, MediaStatusFilter, theme};
 use crate::media_import_progress::MediaImportProgress;
 
 impl MediaLibrary {
@@ -21,7 +24,7 @@ impl MediaLibrary {
             self.import_progress(ui, progress, actions);
         }
         self.search(ui);
-        self.filters(ui);
+        self.filters(ui, document);
         self.folder_row(ui, document, enabled, actions);
     }
 
@@ -94,17 +97,78 @@ impl MediaLibrary {
         );
     }
 
-    fn filters(&mut self, ui: &mut egui::Ui) {
+    fn filters(&mut self, ui: &mut egui::Ui, document: &Document) {
+        let mut categories = BTreeMap::<AssetCategory, usize>::new();
+        let mut tags = BTreeSet::new();
+        for asset in &document.project().assets {
+            *categories.entry(asset.category()).or_default() += 1;
+            tags.extend(asset.tags.iter().cloned());
+        }
+
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(theme::muted(tr("Type")));
+            let type_summary = category_summary(&self.filter.categories);
+            ui.menu_button(type_summary, |ui| {
+                ui.set_min_width(230.0);
+                if ui.button(tr("All types")).clicked() {
+                    self.filter.categories.clear();
+                }
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .id_salt("media-type-filter")
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        for (category, count) in &categories {
+                            let mut selected = self.filter.categories.contains(category);
+                            let label = format!("{} · {count}", category_label(category));
+                            if ui.checkbox(&mut selected, label).changed() {
+                                if selected {
+                                    self.filter.categories.insert(category.clone());
+                                } else {
+                                    self.filter.categories.remove(category);
+                                }
+                            }
+                        }
+                    });
+            });
+            if !tags.is_empty() {
+                ui.label(theme::muted(tr("Tags")));
+                let tag_summary = tag_summary(&self.filter.tags);
+                ui.menu_button(tag_summary, |ui| {
+                    ui.set_min_width(230.0);
+                    if ui.button(tr("All tags")).clicked() {
+                        self.filter.tags.clear();
+                    }
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .id_salt("media-tag-filter")
+                        .max_height(260.0)
+                        .show(ui, |ui| {
+                            for tag in &tags {
+                                let mut selected = self.filter.tags.contains(tag);
+                                if ui.checkbox(&mut selected, tag).changed() {
+                                    if selected {
+                                        self.filter.tags.insert(tag.clone());
+                                    } else {
+                                        self.filter.tags.remove(tag);
+                                    }
+                                }
+                            }
+                        });
+                });
+            }
+            ui.separator();
+            ui.label(theme::muted(tr("Status")));
             for (filter, label) in [
-                (MediaFilter::All, tr("All")),
-                (MediaFilter::Video, tr("Video")),
-                (MediaFilter::Image, tr("Image")),
-                (MediaFilter::Issues, tr("Issues")),
-                (MediaFilter::Unused, tr("Unused")),
+                (MediaStatusFilter::All, tr("All")),
+                (MediaStatusFilter::Issues, tr("Issues")),
+                (MediaStatusFilter::Unused, tr("Unused")),
             ] {
-                ui.selectable_value(&mut self.filter, filter, label);
+                ui.selectable_value(&mut self.filter.status, filter, label);
+            }
+            if self.filter.is_active() && ui.small_button(tr("Clear filters")).clicked() {
+                self.filter.clear();
             }
         });
     }
@@ -206,7 +270,7 @@ impl MediaLibrary {
                         ui.close();
                     }
                     if ui.button(tr("Delete folder")).clicked() {
-                        actions.push(MediaAction::DeleteFolder(id.clone()));
+                        self.folders.begin_delete(id.clone(), name.clone());
                         ui.close();
                     }
                 }
@@ -215,10 +279,41 @@ impl MediaLibrary {
             .on_hover_text(tr("Tools"));
         });
 
-        let folder_id = match &self.folder {
-            FolderFilter::Folder(id) => Some(id.as_str()),
-            _ => None,
-        };
-        self.folders.draw(ui, folder_id, enabled, actions);
+        self.folders.draw(ui, document.project(), enabled, actions);
+    }
+}
+
+fn category_summary(categories: &BTreeSet<AssetCategory>) -> String {
+    match categories.len() {
+        0 => tr("All types").into(),
+        1 => categories
+            .first()
+            .map(category_label)
+            .unwrap_or_else(|| tr("All types").into()),
+        count => message("{count} types", &[("count", &count)]),
+    }
+}
+
+fn tag_summary(tags: &BTreeSet<String>) -> String {
+    match tags.len() {
+        0 => tr("All tags").into(),
+        1 => tags
+            .iter()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| tr("All tags").into()),
+        count => message("{count} tags", &[("count", &count)]),
+    }
+}
+
+fn category_label(category: &AssetCategory) -> String {
+    match category {
+        AssetCategory::Image => tr("Images").into(),
+        AssetCategory::Video => tr("Videos").into(),
+        AssetCategory::TestPattern => tr("Test patterns").into(),
+        AssetCategory::File(extension) => message(
+            "{extension} files",
+            &[("extension", &extension.to_uppercase())],
+        ),
     }
 }

@@ -1,7 +1,9 @@
 //! Show data shared by editing, scheduling, and playback.
 
 mod asset;
+mod asset_category;
 mod asset_ref;
+mod calibration;
 mod cue;
 mod cue_draft;
 mod cue_effects;
@@ -11,6 +13,10 @@ mod image_format;
 mod media_end;
 mod outline;
 pub use outline::{BezierNode, Outline, ProjectionShape};
+mod output_processing;
+mod output_test_pattern;
+pub use output_processing::{BlackLevel, BlendEdge, ColorCorrection, EdgeBlend, OutputRotation};
+pub use output_test_pattern::OutputTestPattern;
 mod program;
 mod project;
 mod scene_cue;
@@ -23,7 +29,12 @@ mod timeline_settings;
 mod video_format;
 
 pub use asset::{AssetFolder, AssetManifest, AssetMetadata, ManifestAsset};
+pub use asset_category::AssetCategory;
 pub use asset_ref::AssetRef;
+pub use calibration::{
+    CalibrationError, CalibrationPoint, Homography, MAX_GRID_SIZE, MIN_GRID_SIZE,
+    MeshInterpolation, MeshWarp, PRESET_GRID_SIZE, ScreenCalibration, ScreenWarpMode,
+};
 pub use cue::Cue;
 pub use cue_draft::CueDraft;
 pub use cue_effects::CueEffects;

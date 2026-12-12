@@ -1,6 +1,8 @@
 use std::{io, num::NonZeroU32};
 
-use crate::model::{Project, Stage, StageOutput};
+use crate::model::{Project, ScreenCalibration, Stage, StageOutput};
+
+use super::{EditCommand, EditContext, EditLabel, MergeKey};
 
 #[cfg(test)]
 mod tests;
@@ -9,6 +11,10 @@ pub enum ScreenEdit {
     Add(StageOutput),
     Duplicate(String),
     Update(StageOutput),
+    Calibrate {
+        id: String,
+        calibration: Option<ScreenCalibration>,
+    },
     Move {
         id: String,
         up: bool,
@@ -35,7 +41,13 @@ impl ScreenEdit {
             })
             .unwrap();
         let mut screen = StageOutput {
+            calibration: None,
+            test_pattern: None,
             masks: Vec::new(),
+            edge_blend: Default::default(),
+            black_level: Default::default(),
+            color: Default::default(),
+            rotation: Default::default(),
             id: uuid::Uuid::new_v4().to_string(),
             name: Some(name),
             x: 0,
@@ -89,6 +101,14 @@ impl ScreenEdit {
                 let index = screen_index(stage, &screen.id)?;
                 validate_screen(stage, &mut screen)?;
                 let id = screen.id.clone();
+                stage.outputs[index] = screen;
+                Ok(Some(id))
+            }
+            Self::Calibrate { id, calibration } => {
+                let index = screen_index(stage, &id)?;
+                let mut screen = stage.outputs[index].clone();
+                screen.calibration = calibration;
+                validate_screen(stage, &mut screen)?;
                 stage.outputs[index] = screen;
                 Ok(Some(id))
             }
@@ -148,6 +168,33 @@ impl ScreenEdit {
     }
 }
 
+impl EditCommand for ScreenEdit {
+    type Output = Option<String>;
+
+    fn label(&self) -> EditLabel {
+        EditLabel::new(match self {
+            Self::Add(_) => "Add screen",
+            Self::Duplicate(_) => "Duplicate screen",
+            Self::Update(_) => "Update screen",
+            Self::Calibrate { .. } => "Calibrate screen",
+            Self::Move { .. } => "Reorder screen",
+            Self::Delete { .. } => "Delete screen",
+            Self::ResizeStage { .. } => "Resize stage",
+        })
+    }
+
+    fn apply(self, project: &mut Project, _context: &EditContext<'_>) -> io::Result<Self::Output> {
+        ScreenEdit::apply(self, project)
+    }
+
+    fn merge_key(&self) -> Option<MergeKey> {
+        match self {
+            Self::Update(screen) => Some(MergeKey::new(&screen.id, "screen")),
+            _ => None,
+        }
+    }
+}
+
 fn validate_screen(stage: &Stage, screen: &mut StageOutput) -> io::Result<()> {
     let name = screen.display_name().trim();
     if name.is_empty() {
@@ -156,6 +203,20 @@ fn validate_screen(stage: &Stage, screen: &mut StageOutput) -> io::Result<()> {
     screen.name = (name != screen.id).then(|| name.to_owned());
     if !stage.contains(screen) {
         return Err(invalid("The screen crop must fit inside the stage"));
+    }
+    if let Some(calibration) = &screen.calibration {
+        calibration
+            .validate()
+            .map_err(|error| invalid(error.message()))?;
+    }
+    if !screen.edge_blend.validate() {
+        return Err(invalid("Edge blend values are out of range"));
+    }
+    if !screen.black_level.validate() {
+        return Err(invalid("Black level values are out of range"));
+    }
+    if !screen.color.validate() {
+        return Err(invalid("Color correction values are out of range"));
     }
     Ok(())
 }

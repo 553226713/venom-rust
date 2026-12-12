@@ -15,6 +15,7 @@ use crate::{
 
 impl ProducerApp {
     pub(super) fn draw_stage(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
+        let stage_enabled = self.job.is_none() && !self.dialog_open(ui.ctx());
         let Some(document) = &mut self.document else {
             self.welcome(ui);
             return;
@@ -31,7 +32,7 @@ impl ProducerApp {
             (
                 &mut self.preview_sound,
                 display::is_x11(frame),
-                self.job.is_none(),
+                stage_enabled,
             ),
         );
         let selection_target = self.stage.take_selection();

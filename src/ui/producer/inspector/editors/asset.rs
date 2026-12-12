@@ -49,10 +49,16 @@ impl PropertyEditor for AssetEditor {
             subtitle: asset.content.extension().unwrap_or("media").to_uppercase(),
             color: if asset.is_video() {
                 theme::ACCENT
-            } else {
+            } else if asset.is_image() {
                 theme::GOOD
+            } else {
+                theme::WARNING
             },
-            badges: Vec::new(),
+            badges: if asset.is_playable() {
+                Vec::new()
+            } else {
+                vec![format!("242,189,116|{}", tr("Not playable"))]
+            },
         }
     }
 
@@ -119,7 +125,8 @@ impl PropertyEditor for AssetEditor {
                 );
                 let detail = match (asset.metadata.width, asset.metadata.height) {
                     (Some(width), Some(height)) => format!("{width} × {height} px"),
-                    _ => tr("Media").to_owned(),
+                    _ if asset.is_playable() => tr("Media").to_owned(),
+                    _ => tr("Attachment").to_owned(),
                 };
                 painter.text(
                     rect.left_bottom(),

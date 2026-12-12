@@ -91,6 +91,13 @@ impl TimelineView {
         self.cut_drag = None;
     }
 
+    pub fn reconcile(&mut self, project: &Project) {
+        self.selection.reconcile(project);
+        self.drag = None;
+        self.batch_drag = None;
+        self.cut_drag = None;
+    }
+
     pub fn focus_track(&mut self, id: Option<String>) {
         self.active_track = id;
     }

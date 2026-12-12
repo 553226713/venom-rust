@@ -20,15 +20,8 @@ pub fn pick_files(kind: &PickerKind, directory: &Path, frame: &eframe::Frame) ->
             .pick_file()
             .into_iter()
             .collect(),
-        PickerKind::Import => dialog
-            .add_filter(tr("Supported media"), &["mp4", "mov", "png", "jpg", "jpeg"])
-            .pick_files()
-            .unwrap_or_default(),
-        PickerKind::Relink(_) | PickerKind::Replace(_) => dialog
-            .add_filter(tr("Supported media"), &["mp4", "mov", "png", "jpg", "jpeg"])
-            .pick_file()
-            .into_iter()
-            .collect(),
+        PickerKind::Import => dialog.pick_files().unwrap_or_default(),
+        PickerKind::Relink(_) | PickerKind::Replace(_) => dialog.pick_file().into_iter().collect(),
     }
 }
 

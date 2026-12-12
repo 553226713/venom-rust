@@ -2,6 +2,8 @@ use std::io;
 
 use crate::model::{Project, ProjectionShape};
 
+use super::{EditCommand, EditContext, EditLabel, MergeKey};
+
 pub enum ShapeEdit {
     Save {
         output: Option<String>,
@@ -55,6 +57,28 @@ impl ShapeEdit {
             }
         }
         Ok(())
+    }
+}
+
+impl EditCommand for ShapeEdit {
+    type Output = ();
+
+    fn label(&self) -> EditLabel {
+        EditLabel::new(match self {
+            Self::Save { .. } => "Update projection shape",
+            Self::Delete { .. } => "Delete projection shape",
+        })
+    }
+
+    fn apply(self, project: &mut Project, _context: &EditContext<'_>) -> io::Result<()> {
+        ShapeEdit::apply(self, project)
+    }
+
+    fn merge_key(&self) -> Option<MergeKey> {
+        match self {
+            Self::Save { shape, .. } => Some(MergeKey::new(&shape.id, "shape")),
+            Self::Delete { .. } => None,
+        }
     }
 }
 

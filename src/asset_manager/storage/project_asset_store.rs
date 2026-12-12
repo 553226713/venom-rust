@@ -123,7 +123,7 @@ impl ProjectAssetStore {
     ) -> io::Result<StoredAsset> {
         let id = copy_with_hash(source, temporary, cancel, progress)?;
         let size_bytes = temporary.metadata()?.len();
-        let (content, metadata) = inspect(temporary, id)?;
+        let (content, metadata) = inspect(temporary, source, id)?;
         let destination = self.object_path(&content)?;
         fs::create_dir_all(destination.parent().expect("object parent"))?;
         if destination.is_file() {
@@ -253,7 +253,7 @@ impl ProjectAssetStore {
     }
 }
 
-fn inspect(path: &Path, id: String) -> io::Result<(AssetRef, AssetMetadata)> {
+fn inspect(path: &Path, source: &Path, id: String) -> io::Result<(AssetRef, AssetMetadata)> {
     if let Ok(format) = image_format(path) {
         let frame = read_image(path, format)?;
         let [width, height] = frame.size();
@@ -266,22 +266,40 @@ fn inspect(path: &Path, id: String) -> io::Result<(AssetRef, AssetMetadata)> {
             },
         ));
     }
-    let probe = VideoProbe::open(path)?;
-    Ok((
-        AssetRef::Media {
-            id,
-            format: probe.format,
-        },
-        AssetMetadata {
-            width: Some(probe.width),
-            height: Some(probe.height),
-            duration: Some(probe.duration),
-            frame_rate: Some(probe.frame_rate),
-            video_codec: Some(probe.video_codec),
-            pixel_format: Some(probe.pixel_format),
-            audio_codec: probe.audio_codec,
-        },
-    ))
+    let extension = file_extension(source);
+    if matches!(extension.as_str(), "mp4" | "mov") {
+        let probe = VideoProbe::open(path)?;
+        return Ok((
+            AssetRef::Media {
+                id,
+                format: probe.format,
+            },
+            AssetMetadata {
+                width: Some(probe.width),
+                height: Some(probe.height),
+                duration: Some(probe.duration),
+                frame_rate: Some(probe.frame_rate),
+                video_codec: Some(probe.video_codec),
+                pixel_format: Some(probe.pixel_format),
+                audio_codec: probe.audio_codec,
+            },
+        ));
+    }
+    Ok((AssetRef::File { id, extension }, AssetMetadata::default()))
+}
+
+fn file_extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.trim().to_ascii_lowercase())
+        .filter(|extension| {
+            !extension.is_empty()
+                && extension.len() <= 16
+                && extension
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric())
+        })
+        .unwrap_or_else(|| "bin".into())
 }
 
 #[cfg(test)]

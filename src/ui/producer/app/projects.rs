@@ -31,7 +31,7 @@ impl ProducerApp {
     }
 
     pub(super) fn welcome(&mut self, ui: &mut egui::Ui) {
-        let enabled = self.job.is_none() && self.picker.is_none();
+        let enabled = self.job.is_none() && !self.dialog_open(ui.ctx());
         match HomeAction::draw(ui, self.recent.entries(), enabled) {
             Some(HomeAction::New) => self.choose(PickerKind::NewProject),
             Some(HomeAction::Browse) => self.choose(PickerKind::OpenProject),

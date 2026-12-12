@@ -1,25 +1,22 @@
 mod mask_dialog;
 mod shape_workspace;
 
-use eframe::egui::{self, Align2, Color32, FontId, Rect, vec2};
+use eframe::egui::{self, Color32, vec2};
 use std::time::Duration;
 use venom::localization::tr;
 
 use venom::{
-    model::{Project, StageOutput},
+    model::Project,
     playback::PlaybackSnapshot,
-    producer::{CueDraft, Document, Preview, PreviewContent, PreviewFrame},
+    producer::{CueDraft, Document},
 };
 
 use super::{
-    frame_texture::FrameTexture,
-    layer_geometry::LayerGeometry,
     layout_canvas::LayoutCanvas,
-    scene_blend::{BlendImage, SceneBlend},
-    scene_geometry::draw_pattern,
     selection::{NodeRef, SelectionTarget},
     stage_action::StageAction,
     stage_placement::StagePlacement,
+    stage_preview::StagePreviewRenderer,
     stage_viewport::StageViewport,
     theme,
 };
@@ -37,10 +34,7 @@ pub fn output_color(index: usize) -> Color32 {
 
 #[derive(Default)]
 pub struct StageView {
-    preview: Preview,
-    blend: SceneBlend,
-    textures: Vec<FrameTexture>,
-    masks: crate::shape_mask::OutputMask,
+    preview_renderer: StagePreviewRenderer,
     mask_preview: crate::shape_mask::OutputMask,
     layout: bool,
     next_layout: Option<bool>,
@@ -59,9 +53,7 @@ pub struct StageView {
 
 impl StageView {
     pub fn reset_media(&mut self) {
-        self.preview = Preview::default();
-        self.textures.clear();
-        self.blend = SceneBlend::default();
+        self.preview_renderer.reset_media();
         self.screens = Default::default();
         self.preview_screen = None;
         self.preview_viewport = StageViewport::default();
@@ -316,6 +308,12 @@ impl StageView {
                 ui.ctx().request_repaint_after(Duration::from_secs(2));
             }
             let layout_editable = editable && !self.modal_open();
+            let layout_frames = self.preview_renderer.frames(
+                document,
+                frame,
+                draft.as_ref().map_or(&[], |(cues, _)| cues.as_slice()),
+                solo,
+            );
             let edit = ui
                 .horizontal_top(|ui| {
                     let sidebar = (ui.available_width() * 0.22).clamp(180.0, 245.0);
@@ -341,6 +339,9 @@ impl StageView {
                         &mut self.screens,
                         &self.routing,
                         canvas_enabled,
+                        &mut self.preview_renderer,
+                        &layout_frames,
+                        [stage.width.get() as usize, stage.height.get() as usize],
                     );
                     if let Some(id) = self.screens.preview.take() {
                         self.preview_screen = Some(id);
@@ -351,13 +352,6 @@ impl StageView {
                     edit.or(canvas_edit)
                 })
                 .inner;
-            if let Some(id) = self.screens.edit_masks.take() {
-                self.mask_screen = Some(id);
-                self.shape_editor.suspend();
-                self.shape_viewport = Default::default();
-                self.mask_preview = Default::default();
-                ui.ctx().request_repaint();
-            }
             if let Some(output) = self
                 .mask_screen
                 .as_ref()
@@ -375,20 +369,39 @@ impl StageView {
                         .preview_screen
                         .as_ref()
                         .and_then(|id| stage.outputs.iter().find(|screen| &screen.id == id))
-                        .map_or(tr("Full stage"), StageOutput::display_name);
+                        .map_or_else(
+                            || tr("Full stage (source)").to_owned(),
+                            |screen| {
+                                venom::localization::message(
+                                    "Output · {name}",
+                                    &[("name", &screen.display_name())],
+                                )
+                            },
+                        );
                     ui.label(tr("View"));
                     egui::ComboBox::from_id_salt("stage-preview-screen")
                         .selected_text(name)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.preview_screen, None, tr("Full stage"));
+                            ui.selectable_value(
+                                &mut self.preview_screen,
+                                None,
+                                tr("Full stage (source)"),
+                            );
                             for screen in &stage.outputs {
                                 ui.selectable_value(
                                     &mut self.preview_screen,
                                     Some(screen.id.clone()),
-                                    screen.display_name(),
+                                    venom::localization::message(
+                                        "Output · {name}",
+                                        &[("name", &screen.display_name())],
+                                    ),
                                 );
                             }
-                        });
+                        })
+                        .response
+                        .on_hover_text(tr(
+                            "Source stage shows the uncalibrated master canvas. Output views apply one screen's geometry, test pattern, blend and color.",
+                        ));
                     if self.preview_screen != previous {
                         self.preview_viewport = StageViewport::default();
                     }
@@ -409,7 +422,7 @@ impl StageView {
                 (false, !editable, self.placement.dragging()),
             ) && painter.clip_rect().is_positive()
             {
-                let mut frames = self.preview.frames(
+                let mut frames = self.preview_renderer.frames(
                     document,
                     frame,
                     draft.as_ref().map_or(&[], |(cues, _)| cues.as_slice()),
@@ -429,15 +442,9 @@ impl StageView {
                     selected
                 };
                 let pixels = [stage.width.get() as usize, stage.height.get() as usize];
-                self.draw_media(ui.ctx(), &painter, canvas, scale, &frames, pixels);
-                if let Some(output) = output {
-                    self.masks.draw(
-                        &painter,
-                        crate::scene_geometry::output_rect(canvas, scale, output),
-                        &output.masks,
-                        [output.width.get() as usize, output.height.get() as usize],
-                    );
-                }
+                self.preview_renderer.draw(
+                    &painter, canvas, scale, &frames, output, pixels, true, true, true,
+                );
                 if editable {
                     self.placement.paint(
                         &painter,
@@ -457,114 +464,5 @@ impl StageView {
                 None
             }
         }
-    }
-
-    fn draw_media(
-        &mut self,
-        ctx: &egui::Context,
-        painter: &egui::Painter,
-        canvas: Rect,
-        scale: f32,
-        frames: &[PreviewFrame<'_>],
-        pixels: [usize; 2],
-    ) {
-        painter.rect_filled(canvas, 0, Color32::BLACK);
-        self.textures
-            .resize_with(frames.len(), FrameTexture::default);
-        self.blend.trim(frames.len());
-        let mut notification = None;
-        for frame in frames {
-            match &frame.content {
-                PreviewContent::Loading => {
-                    ctx.request_repaint_after(Duration::from_millis(20));
-                    notification.get_or_insert_with(|| {
-                        (
-                            venom::localization::message(
-                                "Decoding {name}",
-                                &[("name", &frame.name)],
-                            ),
-                            theme::MUTED,
-                        )
-                    });
-                }
-                PreviewContent::Unavailable(error) => {
-                    notification = Some((format!("{} · {error}", frame.name), theme::ERROR));
-                }
-                _ => {}
-            }
-        }
-        let mut active = frames.iter().enumerate();
-        while let Some((index, frame)) = active.next() {
-            let geometry = LayerGeometry::new(canvas, scale, frame.output, frame.placement);
-            if frame.blend_outgoing
-                && let Some((_, incoming)) = active.next()
-            {
-                self.blend.draw(
-                    painter,
-                    [
-                        geometry,
-                        LayerGeometry::new(canvas, scale, incoming.output, incoming.placement),
-                    ],
-                    index,
-                    [blend_image(&frame.content), blend_image(&incoming.content)],
-                    [frame.gain, incoming.gain],
-                    ([frame.surface, incoming.surface], canvas, pixels),
-                );
-                continue;
-            }
-            if let Some(shape) = frame.surface {
-                self.blend.draw(
-                    painter,
-                    [geometry; 2],
-                    index,
-                    [blend_image(&frame.content), BlendImage::Transparent],
-                    [frame.gain, 0.0],
-                    ([Some(shape), None], canvas, pixels),
-                );
-                continue;
-            }
-            let painter = painter.with_clip_rect(geometry.bounds());
-            let gain = frame.gain * geometry.opacity;
-            match &frame.content {
-                PreviewContent::Pattern => draw_pattern(&painter, geometry.area, gain),
-                PreviewContent::Media(media) => self.textures[index].draw_fitted(
-                    &painter,
-                    geometry.area,
-                    media,
-                    gain,
-                    geometry.fit,
-                ),
-                _ => {}
-            }
-        }
-        let view = painter.clip_rect();
-        if frames.is_empty() {
-            painter.text(
-                view.center(),
-                Align2::CENTER_CENTER,
-                tr("No cue at this frame"),
-                theme::semibold(14.0),
-                theme::MUTED,
-            );
-        } else if let Some((message, color)) = notification {
-            let text = painter.layout(
-                message,
-                FontId::proportional(12.0),
-                color,
-                (view.width() - 28.0).max(1.0),
-            );
-            let rect =
-                Align2::LEFT_BOTTOM.anchor_size(view.left_bottom() + vec2(9.0, -9.0), text.size());
-            painter.rect_filled(rect.expand(5.0), 3, theme::PANEL);
-            painter.galley(rect.min, text, color);
-        }
-    }
-}
-
-fn blend_image(content: &PreviewContent) -> BlendImage {
-    match content {
-        PreviewContent::Pattern => BlendImage::Pattern,
-        PreviewContent::Media(frame) => BlendImage::Media(frame.clone()),
-        _ => BlendImage::Transparent,
     }
 }

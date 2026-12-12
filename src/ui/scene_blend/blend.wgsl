@@ -6,6 +6,11 @@ struct Parameters {
     left_clip: vec4f,
     right_clip: vec4f,
     stage: vec4f,
+    warp_row0: vec4f,
+    warp_row1: vec4f,
+    warp_row2: vec4f,
+    output_rect: vec4f,
+    color: vec4f,
 };
 @group(0) @binding(0) var<uniform> params: Parameters;
 @group(0) @binding(1) var image_sampler: sampler;
@@ -13,6 +18,7 @@ struct Parameters {
 @group(0) @binding(3) var right_image: texture_2d<f32>;
 @group(0) @binding(4) var left_mask: texture_2d<f32>;
 @group(0) @binding(5) var right_mask: texture_2d<f32>;
+@group(0) @binding(6) var warp_lookup: texture_2d<f32>;
 
 struct Vertex {
     @builtin(position) position: vec4f,
@@ -45,11 +51,30 @@ fn source(image: texture_2d<f32>, rect: vec4f, clip: vec4f, uv: vec2f, pattern: 
 @fragment
 fn fragment_main(vertex: Vertex) -> @location(0) vec4f {
     let uv = vertex.uv;
-    let point = (uv - params.stage.xy) / params.stage.zw;
+    var sample_uv = uv;
+    if params.patterns.z > 0.0 {
+        let output_point = (uv - params.output_rect.xy) / params.output_rect.zw;
+        let mapped = textureSampleLevel(warp_lookup, image_sampler, output_point, 0.0).rg;
+        if mapped.x < -0.5 {
+            return vec4f(0.0);
+        }
+        sample_uv = params.output_rect.xy + mapped * params.output_rect.zw;
+    }
+    let point = (sample_uv - params.stage.xy) / params.stage.zw;
     let left = textureSampleLevel(left_mask, image_sampler, point, 0.0).r;
     let right = textureSampleLevel(right_mask, image_sampler, point, 0.0).r;
-    let color = source(left_image, params.left_rect, params.left_clip, uv, params.patterns.x) * params.weights.x * left
-        + source(right_image, params.right_rect, params.right_clip, uv, params.patterns.y) * params.weights.y * right;
+    let color = source(left_image, params.left_rect, params.left_clip, sample_uv, params.patterns.x) * params.weights.x * left
+        + source(right_image, params.right_rect, params.right_clip, sample_uv, params.patterns.y) * params.weights.y * right;
+    if params.color.w > 0.0 {
+        var linear = select(color.rgb / 12.92, pow((color.rgb + 0.055) / 1.055, vec3f(2.4)), color.rgb > vec3f(0.04045));
+        linear *= params.color.x;
+        linear = (linear - 0.5) * params.color.y + 0.5;
+        linear = pow(max(linear, vec3f(0.0)), vec3f(1.0 / params.color.z));
+        if params.weights.z > 0.0 {
+            return vec4f(linear, color.a);
+        }
+        return vec4f(select(linear * 12.92, 1.055 * pow(linear, vec3f(1.0 / 2.4)) - 0.055, linear > vec3f(0.0031308)), color.a);
+    }
     if params.weights.z > 0.0 {
         let linear = select(color.rgb / 12.92, pow((color.rgb + 0.055) / 1.055, vec3f(2.4)), color.rgb > vec3f(0.04045));
         return vec4f(linear, color.a);

@@ -61,9 +61,8 @@ pub fn save(path: &Path, project: &Project) -> io::Result<()> {
 }
 
 fn write_project(path: &Path, project: &Project, replace: bool) -> io::Result<()> {
-    let project = project.clone();
-    validate(&project)?;
-    let mut bytes = serde_json::to_vec_pretty(&project).map_err(json_error)?;
+    validate(project)?;
+    let mut bytes = serde_json::to_vec_pretty(project).map_err(json_error)?;
     bytes.push(b'\n');
     if bytes.len() as u64 > MAX_BYTES {
         return Err(io::Error::new(

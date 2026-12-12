@@ -17,9 +17,6 @@ use crate::{
 #[derive(Default)]
 pub struct MarkerEditor {
     identity: Option<String>,
-    original: Option<TimelineMarker>,
-    name: String,
-    frame: u64,
 }
 
 impl MarkerEditor {
@@ -68,13 +65,8 @@ impl PropertyEditor for MarkerEditor {
         let Some(marker) = self.target(selection, project).cloned() else {
             return;
         };
-        if self.identity.as_deref() != Some(marker.id.as_str())
-            || self.original.as_ref() != Some(&marker)
-        {
+        if self.identity.as_deref() != Some(marker.id.as_str()) {
             self.identity = Some(marker.id.clone());
-            self.original = Some(marker.clone());
-            self.name = marker.name.clone();
-            self.frame = marker.frame;
         }
         preview::card(ui, 58.0, |_, painter, rect| {
             let x = rect.left()
@@ -93,42 +85,38 @@ impl PropertyEditor for MarkerEditor {
         });
         let header = section::header(ui, "marker-general", tr("MARKER"), true, None);
         if header.open {
+            let mut name = marker.name.clone();
+            let mut frame = marker.frame;
             ui.add_enabled_ui(ctx.can_edit, |ui| {
-                field::text(ui, tr("Name"), &mut self.name);
-                field::number_u64(ui, tr("Frame"), &mut self.frame);
-            });
-            let changed = self.name != marker.name || self.frame != marker.frame;
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(ctx.can_edit && changed, egui::Button::new(tr("Apply")))
-                    .clicked()
-                {
-                    if self.name != marker.name {
-                        actions.push(InspectorAction::Edit(InspectorEdit::Marker(
-                            TimelineAnnotation::RenameMarker {
-                                id: marker.id.clone(),
-                                name: self.name.clone(),
-                            },
-                        )));
-                    }
-                    if self.frame != marker.frame {
-                        actions.push(InspectorAction::Edit(InspectorEdit::Marker(
-                            TimelineAnnotation::MoveMarker {
-                                id: marker.id.clone(),
-                                frame: self.frame,
-                            },
-                        )));
-                    }
-                }
-                if ui
-                    .add_enabled(ctx.can_edit, egui::Button::new(tr("Delete")))
-                    .clicked()
+                if field::text(ui, tr("Name"), &mut name).changed()
+                    && name != marker.name
+                    && !name.trim().is_empty()
                 {
                     actions.push(InspectorAction::Edit(InspectorEdit::Marker(
-                        TimelineAnnotation::RemoveMarker(marker.id.clone()),
+                        TimelineAnnotation::RenameMarker {
+                            id: marker.id.clone(),
+                            name: name.clone(),
+                        },
+                    )));
+                }
+                if field::number_u64(ui, tr("Frame"), &mut frame).changed() && frame != marker.frame
+                {
+                    actions.push(InspectorAction::Edit(InspectorEdit::Marker(
+                        TimelineAnnotation::MoveMarker {
+                            id: marker.id.clone(),
+                            frame,
+                        },
                     )));
                 }
             });
+            if ui
+                .add_enabled(ctx.can_edit, egui::Button::new(tr("Delete")))
+                .clicked()
+            {
+                actions.push(InspectorAction::Edit(InspectorEdit::Marker(
+                    TimelineAnnotation::RemoveMarker(marker.id.clone()),
+                )));
+            }
         }
     }
 }

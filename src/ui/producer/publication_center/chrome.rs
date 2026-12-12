@@ -10,40 +10,6 @@ use super::format::{compact_button, primary_compact, relative_time, size_text};
 use super::{Action, KEEP_VERSIONS, PublicationCenter};
 
 impl PublicationCenter {
-    pub(super) fn header(&self, ui: &mut egui::Ui) -> bool {
-        let mut close = false;
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    RichText::new(tr("Publication center"))
-                        .font(theme::semibold(19.0))
-                        .color(theme::TEXT),
-                );
-                ui.label(
-                    RichText::new(tr(
-                        "Versions store references only. Media is never copied, so a version is usually under 100 KB.",
-                    ))
-                    .font(FontId::proportional(11.0))
-                    .color(theme::MUTED),
-                );
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                close = ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(tr("Close"))
-                                .font(FontId::proportional(11.5))
-                                .color(theme::MUTED),
-                        )
-                        .frame(false),
-                    )
-                    .on_hover_text(tr("Close"))
-                    .clicked();
-            });
-        });
-        close
-    }
-
     pub(super) fn current_bar(
         &self,
         ui: &mut egui::Ui,
@@ -137,7 +103,7 @@ impl PublicationCenter {
             });
     }
 
-    pub(super) fn version_header(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+    pub(super) fn version_header(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(tr("Version history"))
@@ -162,47 +128,13 @@ impl PublicationCenter {
                 }
             });
         });
-        if self.confirm_prune {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(message(
-                        "Keep the newest {count} versions, the broadcast version and labeled versions?",
-                        &[("count", &KEEP_VERSIONS)],
-                    ))
-                    .font(FontId::proportional(11.0))
-                    .color(theme::WARNING),
-                );
-                if ui.small_button(tr("Clean")).clicked() {
-                    *action = Some(Action::Prune);
-                }
-                if ui.small_button(tr("Cancel")).clicked() {
-                    self.confirm_prune = false;
-                }
-            });
-        }
     }
 
     pub(super) fn actions(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         let Some(revision) = self.selected else {
             return;
         };
-        if let Some(pending) = self.confirm_delete {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(message(
-                        "Delete revision {revision}? Media is not deleted.",
-                        &[("revision", &pending)],
-                    ))
-                    .font(FontId::proportional(11.0))
-                    .color(theme::WARNING),
-                );
-                if ui.small_button(tr("Delete version")).clicked() {
-                    *action = Some(Action::Delete(pending));
-                }
-                if ui.small_button(tr("Cancel")).clicked() {
-                    self.confirm_delete = None;
-                }
-            });
+        if self.confirm_delete.is_some() {
             return;
         }
 

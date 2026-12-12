@@ -14,6 +14,10 @@ impl VisualMedia {
         match asset {
             AssetRef::Media { .. } => Ok(Self::Video(VideoStream::open(path.to_owned())?)),
             AssetRef::Image { format, .. } => Ok(Self::Image(Arc::new(read_image(path, *format)?))),
+            AssetRef::File { .. } => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "file assets are not playable",
+            )),
             AssetRef::TestPattern => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "test pattern does not use file media",

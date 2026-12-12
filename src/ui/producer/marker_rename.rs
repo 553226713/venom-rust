@@ -2,46 +2,43 @@ use eframe::egui;
 use venom::localization::tr;
 use venom::{model::TimelineMarker, producer::TimelineAnnotation};
 
+use super::dialog::{PromptDialog, PromptOutcome};
+
 pub struct MarkerRename {
     id: String,
-    name: String,
-    focus: bool,
+    prompt: PromptDialog,
 }
 
 impl MarkerRename {
     pub fn new(marker: &TimelineMarker) -> Self {
         Self {
             id: marker.id.clone(),
-            name: marker.name.clone(),
-            focus: true,
+            prompt: PromptDialog::new(
+                ("rename_marker", marker.id.clone()),
+                tr("Rename marker"),
+                tr("Marker name"),
+                marker.name.clone(),
+            )
+            .confirm(tr("Rename"))
+            .cancel(tr("Cancel")),
         }
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> (bool, Option<TimelineAnnotation>) {
-        let mut edit = None;
-        let mut cancelled = false;
-        let modal = egui::Modal::new(egui::Id::unique("rename_timeline_marker")).show(ctx, |ui| {
-            ui.heading(tr("Rename marker"));
-            let text = ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(250.0));
-            if std::mem::take(&mut self.focus) {
-                text.request_focus();
-            }
-            let valid = !self.name.trim().is_empty();
-            let enter = text.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(valid, egui::Button::new(tr("Rename")))
-                    .clicked()
-                    || (enter && valid)
-                {
-                    edit = Some(TimelineAnnotation::RenameMarker {
-                        id: self.id.clone(),
-                        name: self.name.trim().into(),
-                    });
-                }
-                cancelled = ui.button(tr("Cancel")).clicked();
-            });
+        let outcome = self.prompt.show(ctx, |name| {
+            name.is_empty()
+                .then(|| tr("Enter a marker name").to_owned())
         });
-        (cancelled || edit.is_some() || modal.should_close(), edit)
+        match outcome {
+            Some(PromptOutcome::Submitted(name)) => (
+                true,
+                Some(TimelineAnnotation::RenameMarker {
+                    id: self.id.clone(),
+                    name,
+                }),
+            ),
+            Some(PromptOutcome::Cancelled | PromptOutcome::Dismissed) => (true, None),
+            None => (false, None),
+        }
     }
 }

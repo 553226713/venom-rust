@@ -2,6 +2,8 @@ use std::{io, num::NonZeroU64};
 
 use crate::model::{MediaCue, Project};
 
+use crate::producer::{EditCommand, EditContext, EditLabel, MergeKey};
+
 use super::{CueAction, roll_cut::trim_start};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,6 +178,44 @@ impl CueEdit {
             return Err(invalid("Cue overlaps another cue on this track"));
         }
         Ok(edited)
+    }
+}
+
+impl EditCommand for CueEdit {
+    type Output = bool;
+
+    fn label(&self) -> EditLabel {
+        EditLabel::new(match self.action {
+            CueAction::Move(_) => "Move cue",
+            CueAction::SetEffects(_) => "Change cue effects",
+            CueAction::SetSurface(_) => "Change cue projection surface",
+            CueAction::SetOutput(_) => "Change cue output",
+            CueAction::SetPlacement(_) => "Change cue placement",
+            CueAction::MoveToTrack { .. } => "Move cue to track",
+            CueAction::TrimStart(_) | CueAction::TrimEnd(_) => "Trim cue",
+            CueAction::SetRange { .. } => "Set cue range",
+            CueAction::Split { .. } => "Split cue",
+            CueAction::Duplicate { .. } => "Duplicate cue",
+        })
+    }
+
+    fn apply(self, project: &mut Project, context: &EditContext<'_>) -> io::Result<Self::Output> {
+        super::apply(project, context.path(), &self)
+    }
+
+    fn merge_key(&self) -> Option<MergeKey> {
+        let field = match self.action {
+            CueAction::Move(_) => "move",
+            CueAction::SetEffects(_) => "effects",
+            CueAction::SetSurface(_) => "surface",
+            CueAction::SetOutput(_) => "output",
+            CueAction::SetPlacement(_) => "placement",
+            CueAction::MoveToTrack { .. } => "track",
+            CueAction::TrimStart(_) | CueAction::TrimEnd(_) => "trim",
+            CueAction::SetRange { .. } => "range",
+            CueAction::Split { .. } | CueAction::Duplicate { .. } => return None,
+        };
+        Some(MergeKey::new(&self.cue_id, field))
     }
 }
 

@@ -2,6 +2,8 @@ use std::{io, num::NonZeroU64, ops::RangeInclusive, path::Path};
 
 use crate::model::{MediaCue, MediaEnd, Project};
 
+use crate::producer::{EditCommand, EditContext, EditLabel, MergeKey};
+
 use super::{CutAction, batch_cue_move::invalid, validate_source_extension, video_asset};
 
 /// Describes a trim relative to the original edge, also used for drag preview.
@@ -118,6 +120,33 @@ impl CueCut {
         }
         project.layers[lane].cues[range].clone_from_slice(&cues);
         Ok(true)
+    }
+}
+
+impl EditCommand for CueCut {
+    type Output = bool;
+
+    fn label(&self) -> EditLabel {
+        EditLabel::new(match self.action {
+            CutAction::Roll => "Roll cut",
+            CutAction::RippleIn => "Trim cue in",
+            CutAction::RippleOut => "Trim cue out",
+        })
+    }
+
+    fn apply(self, project: &mut Project, context: &EditContext<'_>) -> io::Result<Self::Output> {
+        CueCut::apply(&self, project, context.path())
+    }
+
+    fn merge_key(&self) -> Option<MergeKey> {
+        Some(MergeKey::new(
+            &self.cue_id,
+            match self.action {
+                CutAction::Roll => "roll",
+                CutAction::RippleIn => "ripple-in",
+                CutAction::RippleOut => "ripple-out",
+            },
+        ))
     }
 }
 

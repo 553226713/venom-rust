@@ -19,6 +19,7 @@ impl MediaKey {
                 asset: asset.clone(),
                 decoder: decoder.map(|(track, cue)| (track, cue % 2)),
             }),
+            AssetRef::File { .. } => None,
         }
     }
 }

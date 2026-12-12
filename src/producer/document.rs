@@ -7,25 +7,27 @@ use std::{
 
 use crate::{
     asset_manager::AssetStatus,
-    model::{FrameRange, FrameRate, Project, Stage, TimelineMarker},
+    model::{FrameRate, Project, Stage},
     project_file,
 };
 
 use super::{
-    CueBatch, CueEdit, ScreenEdit, SectionEdit, ShowClipboard, TimelineAnnotation, TrackEdit,
-    media_edit,
-    timeline_edit::{self, TimelineHistory, TimelineState},
+    CueBatch, CueCut, CueEdit, EditCommand, EditContext, EditHistory, EditLabel, HistoryItem,
+    HistoryOutcome, MergeKey, ProjectState, ScreenEdit, SectionEdit, ShapeEdit, ShowClipboard,
+    TimelineAnnotation, TrackCommand, TrackEdit, media_edit, timeline_edit,
 };
 
 mod assets;
+#[cfg(test)]
+mod history_tests;
 
 #[derive(Clone)]
 pub struct Document {
     path: PathBuf,
     project: Project,
-    dirty: bool,
-    timeline: TimelineHistory,
+    history: EditHistory,
     asset_statuses: BTreeMap<String, AssetStatus>,
+    transaction_depth: u8,
 }
 
 impl Document {
@@ -58,11 +60,11 @@ impl Document {
         };
         project_file::create(&path, &project)?;
         Ok(Self {
+            history: EditHistory::new(&project),
             path,
-            timeline: TimelineHistory::new(&project),
             project,
-            dirty: false,
             asset_statuses: BTreeMap::new(),
+            transaction_depth: 0,
         })
     }
 
@@ -73,17 +75,9 @@ impl Document {
         frame: u64,
         cue_id: String,
     ) -> io::Result<()> {
-        let previous = TimelineState::capture(&self.project);
-        media_edit::place(
-            &mut self.project,
-            &self.path,
-            id,
-            track,
-            frame,
-            (cue_id, None),
-        )?;
-        self.timeline.record(previous);
-        Ok(())
+        self.transact(EditLabel::new("Add cue"), None, |project, path| {
+            media_edit::place(project, path, id, track, frame, (cue_id, None))
+        })
     }
 
     pub fn place_stage_media(
@@ -108,148 +102,53 @@ impl Document {
                 "Projection surface no longer exists",
             ));
         }
-        let previous = TimelineState::capture(&self.project);
-        let track = media_edit::new_track(&self.project);
-        let track_id = track.id.clone();
-        self.project.layers.push(track);
-        let result = media_edit::place(
-            &mut self.project,
-            &self.path,
-            asset,
-            Some(&track_id),
-            frame,
-            (cue_id, Some(placement)),
-        );
-        if result.is_err() {
-            self.project.layers.pop();
-        } else {
-            if let Some(cue) = self
-                .project
-                .layers
-                .last_mut()
-                .and_then(|track| track.cues.first_mut())
-            {
-                cue.surface_id = surface;
-            }
-            self.timeline.record(previous);
-        }
-        result
+        self.transact(
+            EditLabel::new("Add cue on stage"),
+            None,
+            move |project, path| {
+                let track = media_edit::new_track(project);
+                let track_id = track.id.clone();
+                project.layers.push(track);
+                media_edit::place(
+                    project,
+                    path,
+                    asset,
+                    Some(&track_id),
+                    frame,
+                    (cue_id, Some(placement)),
+                )?;
+                if let Some(cue) = project
+                    .layers
+                    .last_mut()
+                    .and_then(|track| track.cues.first_mut())
+                {
+                    cue.surface_id = surface;
+                }
+                Ok(())
+            },
+        )
     }
 
     pub fn add_track(&mut self) {
-        let previous = TimelineState::capture(&self.project);
-        let track = media_edit::new_track(&self.project);
-        self.project.layers.push(track);
-        self.timeline.record(previous);
+        let _ = self.transact(EditLabel::new("Add track"), None, |project, _| {
+            let track = media_edit::new_track(project);
+            project.layers.push(track);
+            Ok(())
+        });
     }
 
     pub fn edit_section(&mut self, edit: SectionEdit) -> io::Result<()> {
-        let previous = TimelineState::capture(&self.project);
-        let duration = self.project.duration_frames();
-        edit.apply(&mut self.project.timeline_settings.sections, duration)?;
-        if !previous.matches(&self.project) {
-            self.timeline.record(previous);
-        }
-        Ok(())
+        self.execute(edit)
     }
 
     pub fn annotate_timeline(&mut self, edit: TimelineAnnotation) -> io::Result<()> {
-        let duration = self.project.duration_frames();
-        let current = &self.project.timeline_settings;
-        let mut settings = current.clone();
-        let range = settings
-            .work_area
-            .and_then(|area| area.bounded(duration))
-            .unwrap_or(FrameRange {
-                start: 0,
-                end: duration,
-            });
-        let missing = || io::Error::new(io::ErrorKind::NotFound, "Marker no longer exists");
-        match edit {
-            TimelineAnnotation::AddMarker(frame) => {
-                let frame = frame.min(duration.saturating_sub(1));
-                let number = (1..)
-                    .find(|index| {
-                        !settings
-                            .markers
-                            .iter()
-                            .any(|marker| marker.name == format!("Marker {index}"))
-                    })
-                    .unwrap();
-                settings.markers.push(TimelineMarker {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    frame,
-                    name: format!("Marker {number}"),
-                });
-            }
-            TimelineAnnotation::MoveMarker { id, frame } => {
-                settings
-                    .markers
-                    .iter_mut()
-                    .find(|marker| marker.id == id)
-                    .ok_or_else(missing)?
-                    .frame = frame.min(duration.saturating_sub(1));
-            }
-            TimelineAnnotation::RenameMarker { id, name } => {
-                if name.trim().is_empty() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "Enter a marker name",
-                    ));
-                }
-                settings
-                    .markers
-                    .iter_mut()
-                    .find(|marker| marker.id == id)
-                    .ok_or_else(missing)?
-                    .name = name.trim().into();
-            }
-            TimelineAnnotation::RemoveMarker(id) => {
-                let index = settings
-                    .markers
-                    .iter()
-                    .position(|marker| marker.id == id)
-                    .ok_or_else(missing)?;
-                settings.markers.remove(index);
-            }
-            TimelineAnnotation::SetIn(frame) if frame < duration => {
-                settings.work_area = Some(FrameRange {
-                    start: frame,
-                    end: if range.end > frame {
-                        range.end
-                    } else {
-                        duration
-                    },
-                });
-            }
-            TimelineAnnotation::SetOut(frame) if frame > 0 && frame <= duration => {
-                settings.work_area = Some(FrameRange {
-                    start: if range.start < frame { range.start } else { 0 },
-                    end: frame,
-                });
-            }
-            TimelineAnnotation::SetIn(_) | TimelineAnnotation::SetOut(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Set the loop boundary within the programme",
-                ));
-            }
-            TimelineAnnotation::ClearRange => settings.work_area = None,
-            TimelineAnnotation::SetLoop(value) => settings.looping = value,
-        }
-        if &settings != current {
-            let previous = TimelineState::capture(&self.project);
-            settings.markers.sort_by_key(|marker| marker.frame);
-            self.project.timeline_settings = settings;
-            self.timeline.record(previous);
-        }
-        Ok(())
+        self.execute(edit)
     }
 
     pub fn paste_media(&mut self, clipboard: &ShowClipboard) -> io::Result<String> {
-        let (id, added) = clipboard.paste_media(&mut self.project, &self.path)?;
-        self.dirty |= added;
-        Ok(id)
+        self.transact(EditLabel::new("Paste media"), None, |project, path| {
+            clipboard.paste_media(project, path).map(|(id, _added)| id)
+        })
     }
 
     pub fn paste_cue(
@@ -259,10 +158,10 @@ impl Document {
         at: u64,
         id: String,
     ) -> io::Result<()> {
-        let previous = TimelineState::capture(&self.project);
-        self.dirty |= clipboard.paste_cue(&mut self.project, &self.path, track, at, id)?;
-        self.timeline.record(previous);
-        Ok(())
+        self.transact(EditLabel::new("Paste cue"), None, |project, path| {
+            clipboard.paste_cue(project, path, track, at, id)?;
+            Ok(())
+        })
     }
 
     pub fn rename_track(&mut self, id: &str, name: &str) -> io::Result<()> {
@@ -273,77 +172,36 @@ impl Document {
                 "Enter a track name",
             ));
         }
-        let index = self
-            .project
-            .layers
-            .iter()
-            .position(|track| track.id == id)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Track no longer exists"))?;
-        self.project.layers[index].ensure_unlocked()?;
-        if self.project.layers[index].name != name {
-            let previous = TimelineState::capture(&self.project);
-            self.project.layers[index].name = name.to_owned();
-            self.timeline.record(previous);
-        }
-        Ok(())
+        self.transact(EditLabel::new("Rename track"), None, |project, _| {
+            let track = project
+                .layers
+                .iter_mut()
+                .find(|track| track.id == id)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Track no longer exists"))?;
+            track.ensure_unlocked()?;
+            track.name = name.to_owned();
+            Ok(())
+        })
     }
 
     pub fn edit_track(&mut self, id: &str, edit: TrackEdit) -> io::Result<bool> {
-        let previous = TimelineState::capture(&self.project);
-        let tracks = &mut self.project.layers;
-        let position = |id: &str| {
-            tracks
-                .iter()
-                .position(|track| track.id == id)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Track no longer exists"))
-        };
-        let index = position(id)?;
-        if let TrackEdit::Reorder { target } = edit {
-            tracks[index].ensure_unlocked()?;
-            let target = position(&target)?;
-            if target == index {
-                return Ok(false);
-            }
-            let moved = tracks.remove(index);
-            tracks.insert(target, moved);
-            self.timeline.record(previous);
-        } else {
-            let mut settings = tracks[index].settings.clone();
-            match edit {
-                TrackEdit::SetLocked(value) => settings.locked = value,
-                TrackEdit::SetHidden(value) => settings.hidden = value,
-                TrackEdit::SetCollapsed(value) => settings.collapsed = value,
-                TrackEdit::SetColor(value) => settings.color = value,
-                TrackEdit::SetPlacement(value) => {
-                    tracks[index].ensure_unlocked()?;
-                    if let Some(placement) = value {
-                        placement.validate()?;
-                    }
-                    settings.placement = value;
-                }
-                TrackEdit::Reorder { .. } => unreachable!(),
-            }
-            if settings == tracks[index].settings {
-                return Ok(false);
-            }
-            tracks[index].settings = settings;
-            self.timeline.record(previous);
-        }
-        Ok(true)
+        self.execute(TrackCommand {
+            id: id.to_owned(),
+            edit,
+        })
     }
 
     pub fn delete_empty_track(&mut self, id: &str) -> bool {
-        let Some(index) =
-            self.project.layers.iter().position(|track| {
+        self.transact(EditLabel::new("Delete track"), None, |project, _| {
+            let Some(index) = project.layers.iter().position(|track| {
                 track.id == id && track.cues.is_empty() && !track.settings.locked
-            })
-        else {
-            return false;
-        };
-        let previous = TimelineState::capture(&self.project);
-        self.project.layers.remove(index);
-        self.timeline.record(previous);
-        true
+            }) else {
+                return Ok(false);
+            };
+            project.layers.remove(index);
+            Ok(true)
+        })
+        .unwrap_or(false)
     }
 
     pub fn delete_cue(&mut self, id: &str, close_gap: bool) -> bool {
@@ -355,85 +213,161 @@ impl Document {
     }
 
     pub fn edit_cue_batch(&mut self, edit: &CueBatch) -> io::Result<bool> {
-        let previous = TimelineState::capture(&self.project);
-        let changed = timeline_edit::batch_apply(&mut self.project, edit)?;
-        if changed {
-            self.timeline.record(previous);
-        }
-        Ok(changed)
+        self.execute(edit.clone())
     }
 
-    pub fn edit_cut(&mut self, edit: &crate::producer::CueCut) -> io::Result<bool> {
-        let previous = TimelineState::capture(&self.project);
-        let changed = edit.apply(&mut self.project, &self.path)?;
-        if changed {
-            self.timeline.record(previous);
-        }
-        Ok(changed)
+    pub fn edit_cut(&mut self, edit: &CueCut) -> io::Result<bool> {
+        self.execute(edit.clone())
     }
 
     pub fn roll_cut(&mut self, left: &str, frame: u64) -> io::Result<bool> {
-        let previous = TimelineState::capture(&self.project);
-        let changed = timeline_edit::roll_cut(&mut self.project, &self.path, left, frame)?;
-        if changed {
-            self.timeline.record(previous);
-        }
-        Ok(changed)
+        self.transact(
+            EditLabel::new("Roll cut"),
+            Some(MergeKey::new(left, "roll")),
+            |project, path| timeline_edit::roll_cut(project, path, left, frame),
+        )
     }
 
     pub fn edit_cue(&mut self, edit: &CueEdit) -> io::Result<bool> {
-        let previous = TimelineState::capture(&self.project);
-        let changed = timeline_edit::apply(&mut self.project, &self.path, edit)?;
-        if changed {
-            self.timeline.record(previous);
-        }
-        Ok(changed)
+        self.execute(edit.clone())
     }
 
-    pub fn can_undo(&self) -> bool {
-        self.timeline.can_undo()
-    }
-
-    pub fn edit_shape(&mut self, edit: super::ShapeEdit) -> io::Result<()> {
-        let previous = TimelineState::capture(&self.project);
-        edit.apply(&mut self.project)?;
-        if !previous.matches(&self.project) {
-            self.timeline.record(previous);
-        }
-        Ok(())
+    pub fn edit_shape(&mut self, edit: ShapeEdit) -> io::Result<()> {
+        self.execute(edit)
     }
 
     pub fn edit_screen(&mut self, edit: ScreenEdit) -> io::Result<Option<String>> {
-        let previous = TimelineState::capture(&self.project);
-        let selected = edit.apply(&mut self.project)?;
-        if !previous.matches(&self.project) {
-            self.timeline.record(previous);
+        self.execute(edit)
+    }
+
+    pub fn execute<C: EditCommand>(&mut self, command: C) -> io::Result<C::Output> {
+        let label = command.label();
+        let merge = command.merge_key();
+        self.transaction(label, merge, |document| {
+            command.apply(
+                &mut document.project,
+                &EditContext {
+                    project_path: &document.path,
+                },
+            )
+        })
+    }
+
+    /// Runs one atomic edit and records it as one undo step when it changes the project.
+    pub fn transact<T>(
+        &mut self,
+        label: EditLabel,
+        merge: Option<MergeKey>,
+        edit: impl FnOnce(&mut Project, &Path) -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.transaction(label, merge, |document| {
+            edit(&mut document.project, &document.path)
+        })
+    }
+
+    /// Groups any number of document commands into one undo step.
+    ///
+    /// Nested commands join the outer transaction. Errors must be propagated
+    /// to the transaction boundary with `?` so the whole group rolls back.
+    pub fn transaction<T>(
+        &mut self,
+        label: EditLabel,
+        merge: Option<MergeKey>,
+        edit: impl FnOnce(&mut Self) -> io::Result<T>,
+    ) -> io::Result<T> {
+        if self.transaction_depth > 0 {
+            return edit(self);
         }
-        Ok(selected)
+        let before = ProjectState::capture(&self.project);
+        self.transaction_depth = 1;
+        let result = edit(self);
+        self.transaction_depth = 0;
+        match result {
+            Ok(value) => {
+                let change = before.change(&self.project);
+                if change.any() {
+                    self.history.record(label, before, merge);
+                    if change.affects_assets() {
+                        self.refresh_assets(false);
+                    }
+                }
+                Ok(value)
+            }
+            Err(error) => {
+                before.restore(&mut self.project);
+                self.refresh_assets(false);
+                Err(error)
+            }
+        }
     }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
     pub fn can_redo(&self) -> bool {
-        self.timeline.can_redo()
+        self.history.can_redo()
     }
 
-    pub fn undo(&mut self) {
-        self.timeline.undo(&mut self.project);
-        self.refresh_assets(false);
+    pub fn undo_label(&self) -> Option<&EditLabel> {
+        self.history.undo_label()
     }
 
-    pub fn redo(&mut self) {
-        self.timeline.redo(&mut self.project);
-        self.refresh_assets(false);
+    pub fn redo_label(&self) -> Option<&EditLabel> {
+        self.history.redo_label()
+    }
+
+    pub fn history_items(&self) -> Vec<HistoryItem> {
+        self.history.items()
+    }
+
+    pub fn history_current_index(&self) -> usize {
+        self.history.current_index()
+    }
+
+    pub fn history_base_index(&self) -> usize {
+        self.history.base_index()
+    }
+
+    pub fn goto_history(&mut self, index: usize) -> Option<HistoryOutcome> {
+        let outcome = self.history.goto(index, &mut self.project);
+        if outcome.is_some() {
+            self.refresh_assets(false);
+        }
+        outcome
+    }
+
+    pub fn undo(&mut self) -> Option<HistoryOutcome> {
+        let outcome = self.history.undo(&mut self.project);
+        if outcome
+            .as_ref()
+            .is_some_and(|outcome| outcome.change.affects_assets())
+        {
+            self.refresh_assets(false);
+        }
+        outcome
+    }
+
+    pub fn redo(&mut self) -> Option<HistoryOutcome> {
+        let outcome = self.history.redo(&mut self.project);
+        if outcome
+            .as_ref()
+            .is_some_and(|outcome| outcome.change.affects_assets())
+        {
+            self.refresh_assets(false);
+        }
+        outcome
     }
 
     pub fn open(path: &Path) -> io::Result<Self> {
         let path = std::path::absolute(path)?;
         let project = project_file::load(&path)?;
         let mut document = Self {
+            history: EditHistory::new(&project),
             path,
-            timeline: TimelineHistory::new(&project),
             project,
-            dirty: false,
             asset_statuses: BTreeMap::new(),
+            transaction_depth: 0,
         };
         document.refresh_assets(false);
         Ok(document)
@@ -448,21 +382,34 @@ impl Document {
     }
 
     pub fn dirty(&self) -> bool {
-        self.dirty || self.timeline.changed(&self.project)
+        self.history.dirty()
     }
 
-    pub fn rename(&mut self, name: String) {
-        if name != self.project.name {
-            self.project.name = name;
-            self.dirty = true;
+    pub fn rename(&mut self, name: String) -> io::Result<()> {
+        if name.trim().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Enter a project name",
+            ));
         }
+        self.transact(EditLabel::new("Rename project"), None, |project, _| {
+            project.name = name;
+            Ok(())
+        })
     }
 
     pub fn save(&mut self) -> io::Result<()> {
         project_file::save(&self.path, &self.project)?;
-        self.dirty = false;
-        self.timeline.mark_saved(&self.project);
+        self.mark_saved();
         Ok(())
+    }
+
+    /// Marks the current project revision as the saved revision.
+    ///
+    /// Used when a background save completed and the project has not changed
+    /// since the snapshot was taken.
+    pub fn mark_saved(&mut self) {
+        self.history.mark_saved();
     }
 
     pub fn validate(&mut self) -> io::Result<()> {

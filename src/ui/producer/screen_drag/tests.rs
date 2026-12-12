@@ -2,7 +2,13 @@ use super::*;
 
 fn output(id: &str, x: u32, width: u32) -> StageOutput {
     StageOutput {
+        calibration: None,
+        test_pattern: None,
         masks: Vec::new(),
+        edge_blend: Default::default(),
+        black_level: Default::default(),
+        color: Default::default(),
+        rotation: Default::default(),
         id: id.into(),
         name: None,
         x,

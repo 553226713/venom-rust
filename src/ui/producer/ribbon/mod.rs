@@ -5,7 +5,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, FontId, Layout, RichText, Sense, Stroke, StrokeKind, pos2, vec2,
 };
 use venom::{
-    localization::tr,
+    localization::{message, tr},
     model::MediaCue,
     playback::{PlaybackSnapshot, PlaybackState},
     producer::Document,
@@ -54,6 +54,14 @@ impl Ribbon {
         let frame = position.frame;
         let duration = document.map_or(0, |document| document.project().duration_frames());
         let has_project = enabled && document.is_some();
+        let undo_hint = document.and_then(Document::undo_label).map(|label| {
+            let action = label.render();
+            message("Undo {action}", &[("action", &action)])
+        });
+        let redo_hint = document.and_then(Document::redo_label).map(|label| {
+            let action = label.render();
+            message("Redo {action}", &[("action", &action)])
+        });
         let selected = selected.filter(|cue| {
             document
                 .and_then(|doc| doc.project().cue_track(&cue.id))
@@ -102,7 +110,7 @@ impl Ribbon {
                     &mut activated,
                 );
                 ui.separator();
-                commands(
+                commands_with_hints(
                     ui,
                     tr("Edit cue"),
                     &[
@@ -113,16 +121,24 @@ impl Ribbon {
                                 && selected.is_some_and(|cue| {
                                     cue.start_frame < frame && frame < cue.end_frame()
                                 }),
+                            None,
                         ),
-                        (RibbonCommand::DeleteCue, has_project && selected.is_some()),
+                        (
+                            RibbonCommand::DeleteCue,
+                            has_project && selected.is_some(),
+                            None,
+                        ),
                         (
                             RibbonCommand::Undo,
                             has_project && document.is_some_and(Document::can_undo),
+                            undo_hint,
                         ),
                         (
                             RibbonCommand::Redo,
                             has_project && document.is_some_and(Document::can_redo),
+                            redo_hint,
                         ),
+                        (RibbonCommand::History, has_project, None),
                     ],
                     &mut activated,
                 );
@@ -202,7 +218,9 @@ impl Ribbon {
                             (RibbonCommand::InspectorPanel, self.show_inspector),
                             (RibbonCommand::TimelinePanel, self.show_timeline),
                         ] {
-                            if command_button(ui, command, has_project, Some(selected)).clicked() {
+                            if command_button(ui, command, has_project, Some(selected), None)
+                                .clicked()
+                            {
                                 activated = Some(command);
                             }
                         }
@@ -278,7 +296,7 @@ fn commands(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for &(command, enabled) in items {
-                if command_button(ui, command, enabled, None).clicked() {
+                if command_button(ui, command, enabled, None, None).clicked() {
                     *activated = Some(command);
                 }
             }
@@ -292,6 +310,7 @@ fn command_button(
     command: RibbonCommand,
     enabled: bool,
     selected: Option<bool>,
+    hint: Option<&str>,
 ) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| {
         let width = match command {
@@ -351,5 +370,24 @@ fn command_button(
         response
     })
     .inner
-    .on_hover_text(command.hint())
+    .on_hover_text(hint.unwrap_or_else(|| command.hint()))
+}
+
+fn commands_with_hints(
+    ui: &mut egui::Ui,
+    label: &str,
+    items: &[(RibbonCommand, bool, Option<String>)],
+    activated: &mut Option<RibbonCommand>,
+) {
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (command, enabled, hint) in items {
+                if command_button(ui, *command, *enabled, None, hint.as_deref()).clicked() {
+                    *activated = Some(*command);
+                }
+            }
+        });
+        ui.label(theme::muted(label).size(11.0));
+    });
 }

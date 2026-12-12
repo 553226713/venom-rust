@@ -1,15 +1,17 @@
 use eframe::egui::{self, Color32, vec2};
 use venom::localization::tr;
 use venom::{
-    model::StageOutput,
+    model::{ColorCorrection, OutputTestPattern, StageOutput},
     runner::{ClusterContent, ClusterScene},
 };
 
 use super::{
     frame_texture::FrameTexture,
     layer_geometry::LayerGeometry,
-    scene_blend::{BlendImage, SceneBlend},
-    scene_geometry::{draw_pattern, fit_stage},
+    output_warp::OutputWarp,
+    scene_blend::{BlendImage, SceneBlend, draw_output_finish},
+    scene_geometry::fit_stage,
+    test_pattern::TestPatternTexture,
 };
 
 #[derive(Default)]
@@ -17,6 +19,8 @@ pub struct RunnerScene {
     blend: SceneBlend,
     textures: Vec<FrameTexture>,
     masks: crate::shape_mask::OutputMask,
+    content_pattern: TestPatternTexture,
+    test_pattern: TestPatternTexture,
 }
 
 impl RunnerScene {
@@ -39,6 +43,7 @@ impl RunnerScene {
         let painter = ui.painter_at(viewport);
         painter.rect_filled(viewport, 0, Color32::BLACK);
         let (canvas, view, scale) = fit_stage(viewport, &scene.program.stage, output);
+        let warp = output.and_then(|output| OutputWarp::new(output, view));
         let painter = painter.with_clip_rect(view);
         self.textures
             .resize_with(scene.layers.len(), FrameTexture::default);
@@ -50,6 +55,7 @@ impl RunnerScene {
         let stage = &scene.program.stage;
         let pixels = [stage.width.get() as usize, stage.height.get() as usize];
         let mut layers = scene.layers.iter().enumerate();
+        let color = output.map_or_else(ColorCorrection::neutral, |output| output.color);
         while let Some((index, layer)) = layers.next() {
             let geometry =
                 LayerGeometry::new(canvas, scale, layer.output.as_ref(), layer.placement);
@@ -75,6 +81,8 @@ impl RunnerScene {
                         canvas,
                         pixels,
                     ),
+                    warp.as_ref(),
+                    color,
                 );
                 continue;
             }
@@ -86,30 +94,54 @@ impl RunnerScene {
                     [blend_image(&layer.content), BlendImage::Transparent],
                     [layer.gain, 0.0],
                     ([Some(shape), None], canvas, pixels),
+                    warp.as_ref(),
+                    color,
                 );
                 continue;
             }
             let painter = painter.with_clip_rect(geometry.bounds());
             let gain = layer.gain * geometry.opacity;
             match &layer.content {
-                ClusterContent::TestPattern => draw_pattern(&painter, geometry.area, gain),
-                ClusterContent::Frame(frame) => self.textures[index].draw_fitted(
+                ClusterContent::TestPattern => self.content_pattern.draw(
+                    &painter,
+                    geometry.area,
+                    OutputTestPattern::ColorBars,
+                    warp.as_ref(),
+                    pixels,
+                    gain,
+                    color,
+                ),
+                ClusterContent::Frame(frame) => self.textures[index].draw_fitted_warped(
                     &painter,
                     geometry.area,
                     frame,
                     gain,
                     geometry.fit,
+                    color,
+                    warp.as_ref(),
                 ),
                 ClusterContent::Unavailable | ClusterContent::Transparent => {}
             }
         }
         if let Some(output) = output {
+            if let Some(pattern) = output.test_pattern {
+                self.test_pattern.draw(
+                    &painter,
+                    view,
+                    pattern,
+                    warp.as_ref(),
+                    [output.width.get() as usize, output.height.get() as usize],
+                    1.0,
+                    color,
+                );
+            }
             self.masks.draw(
                 &painter,
                 view,
                 &output.masks,
                 [output.width.get() as usize, output.height.get() as usize],
             );
+            draw_output_finish(&painter, view, output);
         }
         if pending && output.is_none() {
             let message = error.unwrap_or(tr("Preparing programme media…"));

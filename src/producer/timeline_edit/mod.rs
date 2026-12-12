@@ -9,9 +9,7 @@ mod cue_placement;
 mod cut_action;
 mod drag_bounds;
 mod edit;
-mod history;
 mod roll_cut;
-mod state;
 
 pub use action::CueAction;
 pub(super) use batch_apply::batch_apply;
@@ -22,9 +20,7 @@ pub use cue_placement::CuePlacement;
 pub use cut_action::CutAction;
 pub use drag_bounds::CueDragBounds;
 pub use edit::CueEdit;
-pub(super) use history::TimelineHistory;
 pub(super) use roll_cut::roll_cut;
-pub(super) use state::TimelineState;
 
 use std::{io, num::NonZeroU64, path::Path};
 

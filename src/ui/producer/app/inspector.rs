@@ -118,8 +118,8 @@ impl ProducerApp {
         match edit {
             InspectorEdit::ProjectName(name) => {
                 if let Some(document) = &mut self.document {
-                    document.rename(name);
-                    self.status = Some(Ok(tr("Project renamed").into()));
+                    self.status =
+                        Some(document.rename(name).map(|()| tr("Project renamed").into()));
                 }
             }
             InspectorEdit::Cue(edit) => self.apply_inspector_cue_edit(ctx, edit),
@@ -173,6 +173,7 @@ impl ProducerApp {
             ScreenEdit::Add(_) => tr("Screen added"),
             ScreenEdit::Duplicate(_) => tr("Screen duplicated"),
             ScreenEdit::Update(_) => tr("Screen updated"),
+            ScreenEdit::Calibrate { .. } => tr("Screen calibrated"),
             ScreenEdit::Move { .. } => tr("Screen order updated"),
             ScreenEdit::Delete { .. } => tr("Screen deleted"),
             ScreenEdit::ResizeStage { .. } => tr("Stage resized"),

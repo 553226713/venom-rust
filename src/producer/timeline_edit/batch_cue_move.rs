@@ -4,6 +4,7 @@ use crate::model::Project;
 
 use super::CuePlacement;
 
+#[derive(Clone)]
 pub struct BatchCueMove {
     pub ids: Vec<String>,
     pub frame_delta: i128,

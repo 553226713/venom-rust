@@ -9,7 +9,7 @@ use crate::{
     project_file,
 };
 
-use super::{Document, media_edit, timeline_edit::TimelineState};
+use super::{Document, EditLabel, media_edit};
 
 impl Document {
     pub fn import_media(&mut self, source: &Path) -> io::Result<()> {
@@ -25,40 +25,37 @@ impl Document {
                 "This media is already in the library",
             ));
         }
-        let previous = TimelineState::capture(&self.project);
-        self.project.assets.push(asset);
-        self.timeline.record(previous);
-        self.refresh_assets(false);
-        Ok(())
+        self.transact(EditLabel::new("Import media"), None, |project, _| {
+            project.assets.push(asset);
+            Ok(())
+        })
     }
 
     /// Applies the successful results produced by a background import job.
     pub fn apply_import_results(&mut self, results: Vec<ImportResult>) -> (usize, usize, usize) {
-        let previous = TimelineState::capture(&self.project);
         let (mut imported, mut duplicate, mut failed) = (0usize, 0usize, 0usize);
-        for result in results {
-            match result.outcome {
-                ImportOutcome::Imported(asset) => {
-                    if self
-                        .project
-                        .assets
-                        .iter()
-                        .all(|existing| existing.content != asset.content)
-                    {
-                        self.project.assets.push(*asset);
-                        imported += 1;
-                    } else {
-                        duplicate += 1;
+        let _ = self.transact(EditLabel::new("Import media"), None, |project, _| {
+            for result in results {
+                match result.outcome {
+                    ImportOutcome::Imported(asset) => {
+                        if project
+                            .assets
+                            .iter()
+                            .all(|existing| existing.content != asset.content)
+                        {
+                            project.assets.push(*asset);
+                            imported += 1;
+                        } else {
+                            duplicate += 1;
+                        }
                     }
+                    ImportOutcome::Duplicate { .. } => duplicate += 1,
+                    ImportOutcome::Failed { .. } => failed += 1,
+                    ImportOutcome::Cancelled => {}
                 }
-                ImportOutcome::Duplicate { .. } => duplicate += 1,
-                ImportOutcome::Failed { .. } => failed += 1,
-                ImportOutcome::Cancelled => {}
             }
-        }
-        if imported > 0 {
-            self.timeline.record(previous);
-        }
+            Ok(())
+        });
         self.refresh_assets(false);
         (imported, duplicate, failed)
     }
@@ -71,24 +68,15 @@ impl Document {
                 "Enter a media name",
             ));
         }
-        let asset = self
-            .project
-            .assets
-            .iter()
-            .find(|asset| asset.id == id)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Media no longer exists"))?;
-        if asset.name == name {
-            return Ok(());
-        }
-        let previous = TimelineState::capture(&self.project);
-        self.project
-            .assets
-            .iter_mut()
-            .find(|asset| asset.id == id)
-            .expect("asset checked above")
-            .name = name.to_owned();
-        self.timeline.record(previous);
-        Ok(())
+        self.transact(EditLabel::new("Rename media"), None, |project, _| {
+            let asset = project
+                .assets
+                .iter_mut()
+                .find(|asset| asset.id == id)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Media no longer exists"))?;
+            asset.name = name.to_owned();
+            Ok(())
+        })
     }
 
     pub fn create_asset_folder(&mut self, name: &str) -> io::Result<String> {
@@ -100,13 +88,13 @@ impl Document {
             ));
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let previous = TimelineState::capture(&self.project);
-        self.project.asset_folders.push(AssetFolder {
-            id: id.clone(),
-            name: name.to_owned(),
-        });
-        self.timeline.record(previous);
-        Ok(id)
+        self.transact(EditLabel::new("Create media folder"), None, |project, _| {
+            project.asset_folders.push(AssetFolder {
+                id: id.clone(),
+                name: name.to_owned(),
+            });
+            Ok(id.clone())
+        })
     }
 
     pub fn rename_asset_folder(&mut self, id: &str, name: &str) -> io::Result<()> {
@@ -117,69 +105,55 @@ impl Document {
                 "Enter a folder name",
             ));
         }
-        let folder = self
-            .project
-            .asset_folders
-            .iter()
-            .find(|folder| folder.id == id)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Folder no longer exists"))?;
-        if folder.name == name {
-            return Ok(());
-        }
-        let previous = TimelineState::capture(&self.project);
-        self.project
-            .asset_folders
-            .iter_mut()
-            .find(|folder| folder.id == id)
-            .expect("folder checked above")
-            .name = name.to_owned();
-        self.timeline.record(previous);
-        Ok(())
+        self.transact(EditLabel::new("Rename media folder"), None, |project, _| {
+            let folder = project
+                .asset_folders
+                .iter_mut()
+                .find(|folder| folder.id == id)
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::NotFound, "Folder no longer exists")
+                })?;
+            folder.name = name.to_owned();
+            Ok(())
+        })
     }
 
     pub fn delete_asset_folder(&mut self, id: &str) -> io::Result<()> {
-        if self.project.asset_folder(id).is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "Folder no longer exists",
-            ));
-        }
-        let previous = TimelineState::capture(&self.project);
-        self.project.asset_folders.retain(|folder| folder.id != id);
-        self.project
-            .assets
-            .iter_mut()
-            .filter(|asset| asset.folder_id.as_deref() == Some(id))
-            .for_each(|asset| asset.folder_id = None);
-        self.timeline.record(previous);
-        Ok(())
+        self.transact(EditLabel::new("Delete media folder"), None, |project, _| {
+            if project.asset_folder(id).is_none() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Folder no longer exists",
+                ));
+            }
+            project.asset_folders.retain(|folder| folder.id != id);
+            project
+                .assets
+                .iter_mut()
+                .filter(|asset| asset.folder_id.as_deref() == Some(id))
+                .for_each(|asset| asset.folder_id = None);
+            Ok(())
+        })
     }
 
     pub fn move_assets(&mut self, ids: &[String], folder: Option<&str>) -> io::Result<()> {
-        if let Some(folder) = folder
-            && self.project.asset_folder(folder).is_none()
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "Folder no longer exists",
-            ));
-        }
         let ids: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
-        let changed =
-            self.project.assets.iter().any(|asset| {
-                ids.contains(asset.id.as_str()) && asset.folder_id.as_deref() != folder
-            });
-        if !changed {
-            return Ok(());
-        }
-        let previous = TimelineState::capture(&self.project);
-        self.project
-            .assets
-            .iter_mut()
-            .filter(|asset| ids.contains(asset.id.as_str()))
-            .for_each(|asset| asset.folder_id = folder.map(str::to_owned));
-        self.timeline.record(previous);
-        Ok(())
+        self.transact(EditLabel::new("Move media"), None, |project, _| {
+            if let Some(folder) = folder
+                && project.asset_folder(folder).is_none()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Folder no longer exists",
+                ));
+            }
+            project
+                .assets
+                .iter_mut()
+                .filter(|asset| ids.contains(asset.id.as_str()))
+                .for_each(|asset| asset.folder_id = folder.map(str::to_owned));
+            Ok(())
+        })
     }
 
     pub fn set_asset_tags(
@@ -201,24 +175,15 @@ impl Document {
                 "Tags must be 1 to 64 printable characters",
             ));
         }
-        let asset = self
-            .project
-            .assets
-            .iter()
-            .find(|asset| asset.id == id)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Media no longer exists"))?;
-        if asset.tags == tags {
-            return Ok(());
-        }
-        let previous = TimelineState::capture(&self.project);
-        self.project
-            .assets
-            .iter_mut()
-            .find(|asset| asset.id == id)
-            .expect("asset checked above")
-            .tags = tags;
-        self.timeline.record(previous);
-        Ok(())
+        self.transact(EditLabel::new("Edit media tags"), None, |project, _| {
+            let asset = project
+                .assets
+                .iter_mut()
+                .find(|asset| asset.id == id)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Media no longer exists"))?;
+            asset.tags = tags;
+            Ok(())
+        })
     }
 
     pub fn remove_asset(&mut self, id: &str) -> io::Result<()> {
@@ -249,13 +214,16 @@ impl Document {
         if ids.is_empty() {
             return Ok(());
         }
-        let previous = TimelineState::capture(&self.project);
-        self.project
-            .assets
-            .retain(|asset| !ids.iter().any(|id| id == &asset.id));
-        self.timeline.record(previous);
-        self.refresh_assets(false);
-        Ok(())
+        self.transact(
+            EditLabel::new("Remove {count} media item(s)").arg("count", ids.len()),
+            None,
+            |project, _| {
+                project
+                    .assets
+                    .retain(|asset| !ids.iter().any(|id| id == &asset.id));
+                Ok(())
+            },
+        )
     }
 
     /// Replaces the content behind one logical asset. Cue bindings, name, folder
@@ -285,34 +253,44 @@ impl Document {
             .cloned();
 
         if let Some(replacement) = existing {
-            validate_replacement(&self.project, id, replacement.duration())?;
-            let previous = TimelineState::capture(&self.project);
-            self.project
-                .layers
-                .iter_mut()
-                .flat_map(|layer| layer.cues.iter_mut())
-                .filter(|cue| cue.asset_id.as_deref() == Some(id))
-                .for_each(|cue| cue.asset_id = Some(replacement.id.clone()));
-            self.timeline.record(previous);
-            self.refresh_assets(false);
-            return Ok(replacement.id);
+            validate_replacement(
+                &self.project,
+                id,
+                replacement.duration(),
+                replacement.is_playable(),
+            )?;
+            let replacement_id = replacement.id.clone();
+            self.transact(EditLabel::new("Replace media"), None, |project, _| {
+                project
+                    .layers
+                    .iter_mut()
+                    .flat_map(|layer| layer.cues.iter_mut())
+                    .filter(|cue| cue.asset_id.as_deref() == Some(id))
+                    .for_each(|cue| cue.asset_id = Some(replacement_id.clone()));
+                Ok(())
+            })?;
+            return Ok(replacement_id);
         }
 
-        validate_replacement(&self.project, id, imported.duration())?;
-        let previous = TimelineState::capture(&self.project);
-        let asset = self
-            .project
-            .assets
-            .iter_mut()
-            .find(|asset| asset.id == id)
-            .expect("asset checked above");
-        asset.source = imported.source;
-        asset.content = imported.content;
-        asset.managed = imported.managed;
-        asset.size_bytes = imported.size_bytes;
-        asset.metadata = imported.metadata;
-        self.timeline.record(previous);
-        self.refresh_assets(false);
+        validate_replacement(
+            &self.project,
+            id,
+            imported.duration(),
+            imported.content.is_playable(),
+        )?;
+        self.transact(EditLabel::new("Replace media"), None, |project, _| {
+            let asset = project
+                .assets
+                .iter_mut()
+                .find(|asset| asset.id == id)
+                .expect("asset checked above");
+            asset.source = imported.source;
+            asset.content = imported.content;
+            asset.managed = imported.managed;
+            asset.size_bytes = imported.size_bytes;
+            asset.metadata = imported.metadata;
+            Ok(())
+        })?;
         Ok(id.to_owned())
     }
 
@@ -335,21 +313,20 @@ impl Document {
         if collected.is_empty() {
             return Ok(0);
         }
-        let previous = TimelineState::capture(&self.project);
-        for (id, stored) in &collected {
-            let asset = self
-                .project
-                .assets
-                .iter_mut()
-                .find(|asset| &asset.id == id)
-                .expect("collected asset exists");
-            asset.source = stored.source.clone();
-            asset.managed = true;
-            asset.size_bytes = Some(stored.size_bytes);
-            asset.metadata = stored.metadata.clone();
-        }
-        self.timeline.record(previous);
-        self.refresh_assets(false);
+        self.transact(EditLabel::new("Collect media"), None, |project, _| {
+            for (id, stored) in &collected {
+                let asset = project
+                    .assets
+                    .iter_mut()
+                    .find(|asset| &asset.id == id)
+                    .expect("collected asset exists");
+                asset.source = stored.source.clone();
+                asset.managed = true;
+                asset.size_bytes = Some(stored.size_bytes);
+                asset.metadata = stored.metadata.clone();
+            }
+            Ok(())
+        })?;
         Ok(collected.len())
     }
 
@@ -364,16 +341,15 @@ impl Document {
     }
 
     pub fn relink(&mut self, id: &str, source: &Path) -> io::Result<()> {
-        let managed = self
-            .project
-            .asset(id)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Media no longer exists"))?
-            .managed;
-        let previous = TimelineState::capture(&self.project);
-        project_file::relink_asset(&mut self.project, &self.path, id, source)?;
-        if !managed {
-            self.timeline.record(previous);
+        if self.project.asset(id).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Media no longer exists",
+            ));
         }
+        self.transact(EditLabel::new("Relink media"), None, |project, path| {
+            project_file::relink_asset(project, path, id, source)
+        })?;
         self.refresh_assets(false);
         Ok(())
     }
@@ -429,6 +405,7 @@ fn validate_replacement(
     project: &crate::model::Project,
     id: &str,
     duration: Option<Duration>,
+    playable: bool,
 ) -> io::Result<()> {
     for layer in &project.layers {
         for cue in &layer.cues {
@@ -439,6 +416,12 @@ fn validate_replacement(
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "Unlock tracks that use this media before replacing it",
+                ));
+            }
+            if !playable {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "A file attachment cannot replace media used by cues",
                 ));
             }
             if cue.effects.media_end == MediaEnd::Fit

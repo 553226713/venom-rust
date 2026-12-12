@@ -19,7 +19,7 @@ use venom::{
 use super::{media_import_progress::MediaImportProgress, theme};
 pub use action::MediaAction;
 pub use drag::MediaDrag;
-use filter::{FolderFilter, MediaFilter, MediaSort};
+use filter::{FolderFilter, MediaFilter, MediaSort, MediaStatusFilter};
 use folder_editor::FolderEditor;
 use posters::Posters;
 
@@ -43,7 +43,7 @@ impl MediaLibrary {
         self.selected.insert(id.clone());
         self.anchor = Some(id.clone());
         self.query.clear();
-        self.filter = MediaFilter::All;
+        self.filter.clear();
         self.folder = FolderFilter::All;
         self.reveal = Some(id);
         self.selection_event = Some(self.selected.iter().cloned().collect());
@@ -82,6 +82,7 @@ impl MediaLibrary {
     ) -> Vec<MediaAction> {
         let mut actions = Vec::new();
         self.prune_selection(document);
+        self.prune_filter(document);
         self.chrome(ui, document, enabled, importing, &mut actions);
 
         let filtered = self.filtered(document);
@@ -101,14 +102,20 @@ impl MediaLibrary {
                 FolderFilter::Uncategorized => asset.folder_id.is_none(),
                 FolderFilter::Folder(id) => asset.folder_id.as_ref() == Some(id),
             })
-            .filter(|asset| match self.filter {
-                MediaFilter::All => true,
-                MediaFilter::Video => asset.is_video(),
-                MediaFilter::Image => asset.is_image(),
-                MediaFilter::Issues => document
+            .filter(|asset| {
+                self.filter.categories.is_empty()
+                    || self.filter.categories.contains(&asset.category())
+            })
+            .filter(|asset| {
+                self.filter.tags.is_empty()
+                    || asset.tags.iter().any(|tag| self.filter.tags.contains(tag))
+            })
+            .filter(|asset| match self.filter.status {
+                MediaStatusFilter::All => true,
+                MediaStatusFilter::Issues => document
                     .asset_status(&asset.id)
                     .is_some_and(|status| status.health.has_issue()),
-                MediaFilter::Unused => document
+                MediaStatusFilter::Unused => document
                     .asset_status(&asset.id)
                     .is_none_or(|status| !status.is_used()),
             })
@@ -148,6 +155,20 @@ impl MediaLibrary {
         {
             self.folder = FolderFilter::All;
         }
+    }
+
+    fn prune_filter(&mut self, document: &Document) {
+        let project = document.project();
+        let categories: BTreeSet<_> = project.assets.iter().map(ProjectAsset::category).collect();
+        self.filter
+            .categories
+            .retain(|category| categories.contains(category));
+        let tags: BTreeSet<_> = project
+            .assets
+            .iter()
+            .flat_map(|asset| asset.tags.iter().cloned())
+            .collect();
+        self.filter.tags.retain(|tag| tags.contains(tag));
     }
 
     fn select(&mut self, ui: &egui::Ui, filtered: &[&ProjectAsset], id: &str) {

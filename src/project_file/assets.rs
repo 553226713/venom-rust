@@ -67,7 +67,9 @@ pub(crate) fn check_asset(asset: &ProjectAsset, path: &Path) -> io::Result<()> {
             ));
         }
         let expected = match &asset.content {
-            AssetRef::Image { id, .. } | AssetRef::Media { id, .. } => id,
+            AssetRef::Image { id, .. } | AssetRef::Media { id, .. } | AssetRef::File { id, .. } => {
+                id
+            }
             AssetRef::TestPattern => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,

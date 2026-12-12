@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::{Cue, FrameRate, Program};
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct Timeline {
     pub frame_rate: FrameRate,
     pub cue: Cue,

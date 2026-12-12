@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align, Layout, RichText, Sense, Ui};
+use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use crate::theme;
 
@@ -19,12 +19,37 @@ pub fn header(
     let mut open = ui.data_mut(|data| *data.get_temp_mut_or(state_id, default_open));
     let mut clicked_action = false;
     ui.horizontal(|ui| {
-        let arrow = if open { "-" } else { "+" };
-        if ui
-            .add(egui::Button::new(arrow).frame(false).small())
-            .clicked()
-        {
+        ui.set_min_height(26.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let openness = ui.ctx().animate_bool_responsive(state_id, open);
+        let (arrow_rect, arrow_response) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::click());
+        let center = arrow_rect.center();
+        let color = if arrow_response.hovered() {
+            theme::TEXT
+        } else {
+            theme::MUTED
+        };
+        let points = if openness > 0.5 {
+            vec![
+                pos2(center.x - 4.0, center.y - 2.0),
+                pos2(center.x + 4.0, center.y - 2.0),
+                pos2(center.x, center.y + 3.0),
+            ]
+        } else {
+            vec![
+                pos2(center.x - 2.0, center.y - 4.0),
+                pos2(center.x + 3.0, center.y),
+                pos2(center.x - 2.0, center.y + 4.0),
+            ]
+        };
+        ui.painter().add(Shape::convex_polygon(
+            points,
+            color,
+            Stroke::new(0.0, Color32::TRANSPARENT),
+        ));
+        if arrow_response.clicked() {
             open = !open;
+            ui.ctx().request_repaint();
         }
         let title = ui.add(
             egui::Label::new(
@@ -36,6 +61,7 @@ pub fn header(
         );
         if title.clicked() {
             open = !open;
+            ui.ctx().request_repaint();
         }
         if let Some((label, enabled)) = action {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -45,6 +71,11 @@ pub fn header(
             });
         }
     });
+    if (ui.ctx().animate_bool_responsive(state_id, open) - if open { 1.0 } else { 0.0 }).abs()
+        > 0.001
+    {
+        ui.ctx().request_repaint();
+    }
     ui.data_mut(|data| data.insert_temp(state_id, open));
     SectionResponse {
         open,
@@ -53,12 +84,12 @@ pub fn header(
 }
 
 pub fn gap(ui: &mut Ui) {
-    ui.add_space(6.0);
+    ui.add_space(9.0);
     let rect = ui.available_rect_before_wrap();
     ui.painter().hline(
         rect.x_range(),
         rect.top(),
         egui::Stroke::new(1.0, theme::BORDER),
     );
-    ui.add_space(6.0);
+    ui.add_space(9.0);
 }

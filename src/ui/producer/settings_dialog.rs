@@ -6,7 +6,9 @@ use venom::{
     producer::Document,
 };
 
-use crate::{settings_category::SettingsCategory, stage_setup::StageSetup, theme};
+use crate::{
+    dialog::BaseDialog, settings_category::SettingsCategory, stage_setup::StageSetup, theme,
+};
 
 #[derive(Default)]
 pub struct SettingsDialog {
@@ -20,10 +22,9 @@ impl SettingsDialog {
         let available = ctx.content_rect().size();
         let width = (available.x - 80.0).clamp(380.0, 704.0);
         let height = (available.y - 96.0).clamp(280.0, 440.0);
-        let modal = egui::Modal::new(egui::Id::unique("producer-settings")).show(ctx, |ui| {
-            ui.set_width(width);
-            ui.label(egui::RichText::new(tr("Settings")).font(theme::semibold(23.0)));
-            ui.separator();
+        let modal = BaseDialog::new(egui::Id::unique("producer-settings"), tr("Settings"))
+            .width(width)
+            .show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 let category_column = ui.allocate_ui_with_layout(
                     vec2(155.0, height - 12.0),
@@ -88,7 +89,7 @@ impl SettingsDialog {
             })
             .inner
         });
-        modal.inner || modal.should_close()
+        modal.inner || modal.closed
     }
 
     fn general(&mut self, ui: &mut egui::Ui) {

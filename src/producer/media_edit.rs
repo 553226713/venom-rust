@@ -56,6 +56,11 @@ pub(super) fn place(
             .duration()
             .map_or(VideoProbe::open(&source)?.duration, |duration| duration),
         AssetRef::Image { .. } => Duration::from_secs(5),
+        AssetRef::File { .. } => {
+            return Err(io::Error::other(
+                "File assets cannot be placed on the timeline",
+            ));
+        }
         AssetRef::TestPattern => return Err(io::Error::other("Expected a media file")),
     };
     let duration_frames = u64::try_from(project.frame_rate.covering_frames(duration))

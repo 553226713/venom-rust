@@ -2,10 +2,11 @@ use std::path::Path;
 
 use crate::{
     model::{AssetRef, Project, ProjectAsset, VideoFormat},
+    producer::{EditHistory, EditLabel, ProjectState},
     project_file,
 };
 
-use super::{CueAction, CueDragBounds, CueEdit, TimelineHistory, TimelineState, apply};
+use super::{CueAction, CueDragBounds, CueEdit, apply};
 
 fn project() -> Project {
     let mut project: Project = serde_json::from_str(crate::test_support::DUAL_PROJECTION).unwrap();
@@ -183,25 +184,25 @@ fn moving_across_tracks_is_atomic_and_preserves_source_range() {
 fn undo_redo_restores_timeline_and_the_saved_baseline() {
     let mut project = project();
     let original = project.layers.clone();
-    let mut history = TimelineHistory::new(&project);
-    let previous = TimelineState::capture(&project);
+    let mut history = EditHistory::new(&project);
+    let previous = ProjectState::capture(&project);
     let trim = CueEdit {
         cue_id: "first".into(),
         action: CueAction::TrimEnd(70),
     };
     apply(&mut project, Path::new("test.json"), &trim).unwrap();
-    history.record(previous);
-    assert!(history.changed(&project));
+    history.record(EditLabel::new("Trim cue"), previous, None);
+    assert!(history.dirty());
 
-    history.undo(&mut project);
-    assert!(!history.changed(&project));
+    history.undo(&mut project).unwrap();
+    assert!(!history.dirty());
     assert_eq!(project.layers, original);
-    history.redo(&mut project);
+    history.redo(&mut project).unwrap();
     assert_eq!(project.cue("first").unwrap().end_frame(), 70);
-    history.mark_saved(&project);
-    assert!(!history.changed(&project));
-    history.undo(&mut project);
-    assert!(history.changed(&project));
+    history.mark_saved();
+    assert!(!history.dirty());
+    history.undo(&mut project).unwrap();
+    assert!(history.dirty());
 }
 
 #[test]

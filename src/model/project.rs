@@ -22,7 +22,7 @@ pub use visual_placement::VisualPlacement;
 
 use crate::model::{AssetFolder, CueDraft, FrameRate, SceneCue, TimelineSettings, scene_cues};
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
     pub format_version: u32,
@@ -39,7 +39,7 @@ pub struct Project {
 }
 
 impl Project {
-    pub const FORMAT_VERSION: u32 = 3;
+    pub const FORMAT_VERSION: u32 = 1;
 
     pub fn cue(&self, id: &str) -> Option<&MediaCue> {
         let (layer, cue) = self.cue_position(id)?;

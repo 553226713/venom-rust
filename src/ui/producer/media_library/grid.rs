@@ -5,7 +5,7 @@ use venom::{
 };
 
 use super::{
-    FolderFilter, MediaAction, MediaFilter, MediaLibrary, theme,
+    FolderFilter, MediaAction, MediaLibrary, theme,
     tile::{Tile, draw_tile},
 };
 
@@ -112,7 +112,7 @@ impl MediaLibrary {
                     ui.add_space(4.0);
                     if document.project().assets.is_empty() {
                         ui.label(theme::muted(tr(
-                            "Import media, then drag a thumbnail onto a track.",
+                            "Import files. Playable media can be dragged onto a track.",
                         )));
                         ui.add_space(8.0);
                         if ui
@@ -126,7 +126,7 @@ impl MediaLibrary {
                         ui.add_space(8.0);
                         if ui.button(tr("Clear filters")).clicked() {
                             self.query.clear();
-                            self.filter = MediaFilter::All;
+                            self.filter.clear();
                             self.folder = FolderFilter::All;
                         }
                     }

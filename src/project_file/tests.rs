@@ -55,6 +55,47 @@ fn dual_projector_layout_and_adjacent_cues_are_valid() {
             .to_string()
             .contains("unknown output")
     );
+    project.layers[0].cues[1].output_id = None;
+    project.stage.outputs[0].calibration = Some(crate::model::ScreenCalibration::from_corners([
+        (0.0, 0.0),
+        (1.0, 1.0),
+        (0.6, 0.2),
+        (0.0, 1.0),
+    ]));
+    assert!(
+        validate(&project)
+            .unwrap_err()
+            .to_string()
+            .contains("cannot cross")
+    );
+}
+
+#[test]
+fn arbitrary_file_assets_are_valid_but_cannot_be_placed_on_timeline() {
+    let mut project = sample();
+    project.assets.push(ProjectAsset {
+        id: "brief".into(),
+        name: "brief.pdf".into(),
+        source: "show.assets/objects/ab/content.pdf".into(),
+        content: AssetRef::File {
+            id: "ab".repeat(32),
+            extension: "pdf".into(),
+        },
+        managed: true,
+        size_bytes: Some(4),
+        metadata: Default::default(),
+        folder_id: None,
+        tags: Default::default(),
+    });
+    validate(&project).unwrap();
+
+    project.layers[0].cues[0].asset_id = Some("brief".into());
+    assert!(
+        validate(&project)
+            .unwrap_err()
+            .to_string()
+            .contains("cannot be played")
+    );
 }
 
 #[test]
@@ -128,12 +169,12 @@ fn relink_preserves_identity_and_requires_exact_content() {
 fn rejects_a_future_version_before_parsing_its_body() {
     let directory = TestDirectory::new();
     let path = directory.path().join("future.venom.json");
-    fs::write(&path, r#"{"format_version":4,"new_field":[1]}"#).unwrap();
+    fs::write(&path, r#"{"format_version":2,"new_field":[1]}"#).unwrap();
     assert!(
         load(&path)
             .unwrap_err()
             .to_string()
-            .contains("Unsupported project version 4")
+            .contains("Unsupported project version 2")
     );
 }
 

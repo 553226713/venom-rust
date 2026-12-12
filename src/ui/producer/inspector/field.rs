@@ -3,6 +3,7 @@
 use std::num::NonZeroU32;
 
 use eframe::egui::{self, DragValue, Response, RichText, Ui};
+use venom::localization::tr;
 
 use crate::theme;
 
@@ -11,18 +12,34 @@ pub fn label(ui: &mut Ui, text: &str) -> Response {
 }
 
 pub fn text(ui: &mut Ui, label_text: &str, value: &mut String) -> Response {
-    let label = ui.label(theme::muted(label_text));
-    ui.add(
-        egui::TextEdit::singleline(value)
-            .desired_width(ui.available_width())
-            .hint_text(label_text),
-    )
-    .labelled_by(label.id)
+    if ui.available_width() >= 250.0 {
+        ui.horizontal(|ui| {
+            let label = ui.add_sized(
+                [96.0, 24.0],
+                egui::Label::new(theme::muted(label_text)).truncate(),
+            );
+            ui.add(
+                egui::TextEdit::singleline(value)
+                    .desired_width(ui.available_width())
+                    .hint_text(label_text),
+            )
+            .labelled_by(label.id)
+        })
+        .inner
+    } else {
+        let label = ui.label(theme::muted(label_text));
+        ui.add(
+            egui::TextEdit::singleline(value)
+                .desired_width(ui.available_width())
+                .hint_text(label_text),
+        )
+        .labelled_by(label.id)
+    }
 }
 
 pub fn number_u64(ui: &mut Ui, label_text: &str, value: &mut u64) -> Response {
     ui.horizontal(|ui| {
-        let label = ui.label(theme::muted(label_text));
+        let label = inline_label(ui, label_text);
         ui.add(DragValue::new(value).speed(1.0))
             .labelled_by(label.id)
     })
@@ -31,7 +48,7 @@ pub fn number_u64(ui: &mut Ui, label_text: &str, value: &mut u64) -> Response {
 
 pub fn number_u32(ui: &mut Ui, label_text: &str, value: &mut u32) -> Response {
     ui.horizontal(|ui| {
-        let label = ui.label(theme::muted(label_text));
+        let label = inline_label(ui, label_text);
         ui.add(DragValue::new(value).speed(1.0))
             .labelled_by(label.id)
     })
@@ -40,7 +57,7 @@ pub fn number_u32(ui: &mut Ui, label_text: &str, value: &mut u32) -> Response {
 
 pub fn number_nonzero(ui: &mut Ui, label_text: &str, value: &mut NonZeroU32) -> Response {
     ui.horizontal(|ui| {
-        let label = ui.label(theme::muted(label_text));
+        let label = inline_label(ui, label_text);
         ui.add(DragValue::new(value).speed(1.0))
             .labelled_by(label.id)
     })
@@ -92,6 +109,36 @@ pub fn pair_i32(
             [width, 24.0],
             DragValue::new(right)
                 .speed(1.0)
+                .prefix(format!("{right_label} ")),
+        );
+        (left, right)
+    })
+    .inner
+}
+
+pub fn pair_f32(
+    ui: &mut Ui,
+    left_label: &str,
+    left: &mut f32,
+    right_label: &str,
+    right: &mut f32,
+) -> (Response, Response) {
+    let width = ((ui.available_width() - 8.0) * 0.5).max(64.0);
+    ui.horizontal(|ui| {
+        let left = ui.add_sized(
+            [width, 24.0],
+            DragValue::new(left)
+                .speed(0.001)
+                .fixed_decimals(4)
+                .range(-0.5..=1.5)
+                .prefix(format!("{left_label} ")),
+        );
+        let right = ui.add_sized(
+            [width, 24.0],
+            DragValue::new(right)
+                .speed(0.001)
+                .fixed_decimals(4)
+                .range(-0.5..=1.5)
                 .prefix(format!("{right_label} ")),
         );
         (left, right)
@@ -166,7 +213,7 @@ pub fn action(ui: &mut Ui, text: &str, enabled: bool) -> bool {
 
 pub fn reset(ui: &mut Ui, enabled: bool) -> bool {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.add_enabled(enabled, egui::Button::new("Reset").frame(false))
+        ui.add_enabled(enabled, egui::Button::new(tr("Reset")).frame(false))
             .clicked()
     })
     .inner
@@ -176,4 +223,12 @@ pub fn badge(text: impl Into<String>, color: egui::Color32) -> RichText {
     RichText::new(text.into())
         .font(theme::semibold(10.0))
         .color(color)
+}
+
+fn inline_label(ui: &mut Ui, text: &str) -> Response {
+    let width = (ui.available_width() * 0.36).clamp(72.0, 96.0);
+    ui.add_sized(
+        [width, 24.0],
+        egui::Label::new(theme::muted(text)).truncate(),
+    )
 }

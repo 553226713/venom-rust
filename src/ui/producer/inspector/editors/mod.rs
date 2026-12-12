@@ -3,6 +3,7 @@ mod cue;
 mod marker;
 mod multi;
 mod output;
+mod output_mesh;
 mod placement;
 mod project;
 mod section;

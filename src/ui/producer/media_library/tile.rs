@@ -33,7 +33,7 @@ pub(super) fn draw_tile(
         egui::WidgetInfo::selected(egui::Role::Button, tile.enabled, tile.selected, &name)
     });
     let ready = tile.status.health == AssetHealth::Ready;
-    if tile.enabled && ready {
+    if tile.enabled && ready && tile.asset.is_playable() {
         response.dnd_set_drag_payload(MediaDrag {
             id: tile.asset.id.clone(),
         });
@@ -129,6 +129,10 @@ pub(super) fn draw_tile(
     if let Some(detail) = &tile.status.detail {
         tooltip.push('\n');
         tooltip.push_str(detail);
+    }
+    if !tile.asset.is_playable() {
+        tooltip.push('\n');
+        tooltip.push_str(tr("Not playable on the timeline"));
     }
     response.on_hover_text(tooltip).clicked()
 }

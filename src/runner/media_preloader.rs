@@ -70,6 +70,12 @@ fn preload(cache: &Path, asset: &AssetRef, rate: Option<NonZeroU32>) -> io::Resu
     let (id, extension) = match asset {
         AssetRef::Media { id, format } => (id, format.extension()),
         AssetRef::Image { id, format } => (id, format.extension()),
+        AssetRef::File { .. } => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "file assets are not playable",
+            ));
+        }
         AssetRef::TestPattern => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,

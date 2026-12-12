@@ -43,6 +43,7 @@ pub const PATTERN_COLORS: [Color32; 8] = [
     Color32::BLACK,
 ];
 
+#[allow(dead_code)]
 pub fn draw_pattern(painter: &egui::Painter, rect: Rect, gain: f32) {
     for (index, color) in PATTERN_COLORS.into_iter().enumerate() {
         let width = rect.width() / PATTERN_COLORS.len() as f32;
@@ -52,4 +53,51 @@ pub fn draw_pattern(painter: &egui::Painter, rect: Rect, gain: f32) {
         );
         painter.rect_filled(bar, 0, color.gamma_multiply(gain));
     }
+}
+
+pub fn warped_texture_mesh(
+    texture: egui::TextureId,
+    image: Rect,
+    color: Color32,
+    warp: &crate::output_warp::OutputWarp,
+) -> Option<egui::Mesh> {
+    if !image.is_positive() {
+        return None;
+    }
+    let steps = ((image.width().max(image.height()) / 32.0).ceil() as usize)
+        .max(warp.subdivision_hint())
+        .clamp(8, 96);
+    let mut points = Vec::with_capacity((steps + 1) * (steps + 1));
+    for row in 0..=steps {
+        for column in 0..=steps {
+            let uv = vec2(column as f32 / steps as f32, row as f32 / steps as f32);
+            let source = pos2(
+                image.left() + uv.x * image.width(),
+                image.top() + uv.y * image.height(),
+            );
+            points.push((warp.map_source(source)?, uv));
+        }
+    }
+    let mut mesh = egui::Mesh::with_texture(texture);
+    for (position, uv) in points {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: position,
+            uv: pos2(uv.x, uv.y),
+            color,
+        });
+    }
+    let width = steps + 1;
+    for row in 0..steps {
+        for column in 0..steps {
+            let top_left = (row * width + column) as u32;
+            let top_right = top_left + 1;
+            let bottom_left = ((row + 1) * width + column) as u32;
+            let bottom_right = bottom_left + 1;
+            mesh.indices
+                .extend_from_slice(&[top_left, top_right, bottom_right]);
+            mesh.indices
+                .extend_from_slice(&[top_left, bottom_right, bottom_left]);
+        }
+    }
+    Some(mesh)
 }

@@ -3,13 +3,16 @@ mod frame_texture;
 mod layer_geometry;
 mod localized_fonts;
 mod output_routing;
+mod output_warp;
 mod projector;
 mod runner_preview;
 mod runner_scene;
 mod scene_blend;
 mod scene_geometry;
 mod shape_mask;
+mod test_pattern;
 mod video_preview;
+mod warp_map;
 
 use std::{error::Error, fs, net::SocketAddr, path::PathBuf};
 

@@ -6,6 +6,7 @@ use venom::{
 };
 
 use crate::{
+    dialog::{ConfirmAction, ConfirmDialog},
     inspector::{
         InspectorAction, InspectorContext, InspectorEdit, PropertyEditor, field, preview, section,
         summary::InspectorSummary,
@@ -17,8 +18,6 @@ use crate::{
 #[derive(Default)]
 pub struct SurfaceEditor {
     identity: Option<String>,
-    original: Option<ProjectionShape>,
-    draft: Option<ProjectionShape>,
     confirm_delete: bool,
 }
 
@@ -70,62 +69,78 @@ impl PropertyEditor for SurfaceEditor {
         let Some(current) = self.target(selection, project).cloned() else {
             return;
         };
-        if self.identity.as_deref() != Some(current.id.as_str())
-            || self.original.as_ref() != Some(&current)
-        {
+        if self.identity.as_deref() != Some(current.id.as_str()) {
             self.identity = Some(current.id.clone());
-            self.original = Some(current.clone());
-            self.draft = Some(current.clone());
             self.confirm_delete = false;
         }
-        let Some(draft) = self.draft.as_mut() else {
-            return;
-        };
-        preview::surface(ui, draft, &project.stage);
+        let mut edited = current.clone();
+        let mut changed = false;
+        preview::surface(ui, &edited, &project.stage);
 
         let header = section::header(ui, "surface-identity", tr("IDENTITY"), true, None);
         if header.open {
-            ui.add_enabled_ui(ctx.can_edit && !draft.locked, |ui| {
-                field::text(ui, tr("Name"), &mut draft.name);
+            let mut name = edited.name.clone();
+            ui.add_enabled_ui(ctx.can_edit && !edited.locked, |ui| {
+                let response = field::text(ui, tr("Name"), &mut name);
+                if response.changed() && edited.name != name {
+                    edited.name = name;
+                    changed = true;
+                }
             });
             ui.add_enabled_ui(ctx.can_edit, |ui| {
-                ui.checkbox(&mut draft.locked, tr("Locked"));
+                if ui.checkbox(&mut edited.locked, tr("Locked")).changed() {
+                    changed = true;
+                }
             });
         }
         section::gap(ui);
 
         let header = section::header(ui, "surface-shape", tr("SHAPE"), true, None);
         if header.open {
-            ui.add_enabled_ui(ctx.can_edit && !draft.locked, |ui| {
+            ui.add_enabled_ui(ctx.can_edit && !edited.locked, |ui| {
                 ui.horizontal(|ui| {
                     let label = ui.label(tr("Feather"));
-                    ui.add(
-                        egui::DragValue::new(&mut draft.feather)
-                            .range(0..=ProjectionShape::MAX_FEATHER)
-                            .suffix(" px"),
-                    )
-                    .labelled_by(label.id);
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut edited.feather)
+                                .range(0..=ProjectionShape::MAX_FEATHER)
+                                .suffix(" px"),
+                        )
+                        .labelled_by(label.id)
+                        .changed()
+                    {
+                        changed = true;
+                    }
                 });
                 ui.horizontal(|ui| {
                     ui.label(tr("Mode"));
                     if ui
-                        .selectable_label(!draft.keep_inside, tr("Hide outside"))
+                        .selectable_label(!edited.keep_inside, tr("Hide outside"))
                         .clicked()
+                        && edited.keep_inside
                     {
-                        draft.keep_inside = false;
+                        edited.keep_inside = false;
+                        changed = true;
                     }
                     if ui
-                        .selectable_label(draft.keep_inside, tr("Keep inside"))
+                        .selectable_label(edited.keep_inside, tr("Keep inside"))
                         .clicked()
+                        && !edited.keep_inside
                     {
-                        draft.keep_inside = true;
+                        edited.keep_inside = true;
+                        changed = true;
                     }
                 });
             });
-            let nodes = draft.outline.contours.iter().map(Vec::len).sum::<usize>();
             ui.label(theme::muted(message(
                 "{count} node(s) in {paths} path(s)",
-                &[("count", &nodes), ("paths", &draft.outline.contours.len())],
+                &[
+                    (
+                        "count",
+                        &edited.outline.contours.iter().map(Vec::len).sum::<usize>(),
+                    ),
+                    ("paths", &edited.outline.contours.len()),
+                ],
             )));
         }
         section::gap(ui);
@@ -136,8 +151,8 @@ impl PropertyEditor for SurfaceEditor {
             if header.open {
                 if selected_nodes.len() == 1 {
                     let node_ref = selected_nodes[0];
-                    let locked = draft.locked;
-                    if let Some(node) = draft
+                    let locked = edited.locked;
+                    if let Some(node) = edited
                         .outline
                         .contours
                         .get_mut(node_ref.contour)
@@ -151,34 +166,40 @@ impl PropertyEditor for SurfaceEditor {
                         ui.add_enabled_ui(!locked && ctx.can_edit, |ui| {
                             let mut px = (node.position[0] as f64 / units).round() as i32;
                             let mut py = (node.position[1] as f64 / units).round() as i32;
-                            let (rx, ry) = field::pair_i32(ui, "X", &mut px, "Y", &mut py);
-                            if rx.changed() || ry.changed() {
+                            let before = (px, py);
+                            field::pair_i32(ui, "X", &mut px, "Y", &mut py);
+                            if (px, py) != before {
                                 node.position = [
                                     (f64::from(px) * units).round() as i32,
                                     (f64::from(py) * units).round() as i32,
                                 ];
+                                changed = true;
                             }
                             let mut ix = (node.incoming[0] as f64 / units).round() as i32;
                             let mut iy = (node.incoming[1] as f64 / units).round() as i32;
-                            let (rx, ry) =
-                                field::pair_i32(ui, tr("In X"), &mut ix, tr("In Y"), &mut iy);
-                            if rx.changed() || ry.changed() {
+                            let before = (ix, iy);
+                            field::pair_i32(ui, tr("In X"), &mut ix, tr("In Y"), &mut iy);
+                            if (ix, iy) != before {
                                 node.incoming = [
                                     (f64::from(ix) * units).round() as i32,
                                     (f64::from(iy) * units).round() as i32,
                                 ];
+                                changed = true;
                             }
                             let mut ox = (node.outgoing[0] as f64 / units).round() as i32;
                             let mut oy = (node.outgoing[1] as f64 / units).round() as i32;
-                            let (rx, ry) =
-                                field::pair_i32(ui, tr("Out X"), &mut ox, tr("Out Y"), &mut oy);
-                            if rx.changed() || ry.changed() {
+                            let before = (ox, oy);
+                            field::pair_i32(ui, tr("Out X"), &mut ox, tr("Out Y"), &mut oy);
+                            if (ox, oy) != before {
                                 node.outgoing = [
                                     (f64::from(ox) * units).round() as i32,
                                     (f64::from(oy) * units).round() as i32,
                                 ];
+                                changed = true;
                             }
-                            ui.checkbox(&mut node.smooth, tr("Smooth"));
+                            if ui.checkbox(&mut node.smooth, tr("Smooth")).changed() {
+                                changed = true;
+                            }
                         });
                     }
                 } else {
@@ -191,35 +212,20 @@ impl PropertyEditor for SurfaceEditor {
             section::gap(ui);
         }
 
-        let changed = self.original.as_ref() != Some(&*draft);
         if changed {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(ctx.can_edit, egui::Button::new(tr("Apply")))
-                    .clicked()
-                {
-                    actions.push(InspectorAction::Edit(InspectorEdit::Shape(
-                        ShapeEdit::Save {
-                            output: None,
-                            shape: draft.clone(),
-                        },
-                    )));
-                }
-                if ui.button(tr("Revert")).clicked()
-                    && let Some(original) = &self.original
-                {
-                    *draft = original.clone();
-                }
-            });
+            actions.push(InspectorAction::Edit(InspectorEdit::Shape(
+                ShapeEdit::Save {
+                    output: None,
+                    shape: edited.clone(),
+                },
+            )));
         }
-        section::gap(ui);
 
         let links = project
             .layers
             .iter()
             .flat_map(|layer| &layer.cues)
-            .filter(|cue| cue.surface_id.as_deref() == Some(draft.id.as_str()))
+            .filter(|cue| cue.surface_id.as_deref() == Some(edited.id.as_str()))
             .count();
         ui.label(theme::muted(message(
             "Used by {count} cue(s)",
@@ -231,28 +237,34 @@ impl PropertyEditor for SurfaceEditor {
         {
             self.confirm_delete = true;
         }
-        if self.confirm_delete {
-            ui.label(message(
-                "Delete this shape? {count} cue(s) will return to the full stage.",
-                &[("count", &links)],
-            ));
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(ctx.can_edit, egui::Button::new(tr("Delete")))
-                    .clicked()
-                {
+        if self.confirm_delete && ctx.can_edit {
+            let choice = ConfirmDialog::new(
+                ("delete-surface", edited.id.clone()),
+                tr("Delete shape"),
+                message(
+                    "Delete this shape? {count} cue(s) will return to the full stage.",
+                    &[("count", &links)],
+                ),
+            )
+            .primary(tr("Delete"))
+            .cancel(tr("Cancel"))
+            .danger()
+            .show(ui.ctx());
+            match choice {
+                Some(ConfirmAction::Primary) => {
                     actions.push(InspectorAction::Edit(InspectorEdit::Shape(
                         ShapeEdit::Delete {
                             output: None,
-                            id: draft.id.clone(),
+                            id: edited.id.clone(),
                         },
                     )));
                     self.confirm_delete = false;
                 }
-                if ui.button(tr("Cancel")).clicked() {
+                Some(ConfirmAction::Cancelled | ConfirmAction::Dismissed) => {
                     self.confirm_delete = false;
                 }
-            });
+                Some(ConfirmAction::Secondary) | None => {}
+            }
         }
 
         if ctx.show_advanced {
@@ -261,7 +273,7 @@ impl PropertyEditor for SurfaceEditor {
             if header.open {
                 ui.horizontal(|ui| {
                     ui.label(theme::muted(tr("ID")));
-                    ui.add(egui::Label::new(theme::mono(draft.id.clone())).truncate());
+                    ui.add(egui::Label::new(theme::mono(edited.id.clone())).truncate());
                 });
             }
         }

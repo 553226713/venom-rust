@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::model::{AssetMetadata, AssetRef};
+use crate::model::{AssetCategory, AssetMetadata, AssetRef};
 
 /// The logical ID survives relinking. The content hash is carried by the media reference.
 ///
@@ -42,6 +42,14 @@ impl ProjectAsset {
         self.content.is_image()
     }
 
+    pub fn is_playable(&self) -> bool {
+        self.content.is_playable()
+    }
+
+    pub fn category(&self) -> AssetCategory {
+        self.content.category()
+    }
+
     pub fn matches_query(&self, query: &str, folder_name: Option<&str>) -> bool {
         let query = query.trim().to_lowercase();
         query.is_empty()
@@ -67,6 +75,7 @@ impl ProjectAsset {
             let kind = match self.content {
                 AssetRef::Image { .. } => "Image",
                 AssetRef::Media { .. } => "Video",
+                AssetRef::File { .. } => "File",
                 AssetRef::TestPattern => "Test pattern",
             };
             return Cow::Owned(format!("{kind} · {}…", &stem[..8]));

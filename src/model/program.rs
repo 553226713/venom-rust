@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, time::Duration};
 use super::{AssetRef, MediaCue, ProjectLayer, Stage, TimelineSettings};
 
 /// Published, path-independent programme. Runner resolves only cache hashes.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Program {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub project_id: String,

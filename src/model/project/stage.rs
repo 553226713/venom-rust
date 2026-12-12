@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use super::StageOutput;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stage {
     pub width: NonZeroU32,

@@ -1,3 +1,5 @@
+use std::{sync::mpsc, thread};
+
 use eframe::egui;
 use venom::localization::tr;
 
@@ -11,10 +13,15 @@ impl ProducerApp {
     }
 
     pub(super) fn save(&mut self, ctx: &egui::Context) {
-        let Some(mut document) = self.document.clone() else {
+        if self.job.is_some() || self.save_job.is_some() {
+            return;
+        }
+        let Some(document) = self.document.as_ref() else {
             return;
         };
-        let bindings = match self.stage.prepare_binding_save(document.project()) {
+        let project = document.project().clone();
+        let path = document.path().to_path_buf();
+        let bindings = match self.stage.prepare_binding_save(&project) {
             Ok(bindings) => bindings,
             Err(error) => {
                 self.after_save = None;
@@ -23,20 +30,30 @@ impl ProducerApp {
             }
         };
         let pending = bindings.clone();
-        self.start(ctx, move || {
-            let result = (|| {
-                if document.dirty() {
-                    document.save()?;
-                }
-                if let Some(bindings) = bindings {
-                    bindings.persist()?;
-                }
-                Ok(tr("Project saved").into())
-            })();
-            (Some(document), result)
-        });
-        if self.job.is_some() {
-            self.pending_binding_save = pending;
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        match thread::Builder::new()
+            .name("producer-save".into())
+            .spawn(move || {
+                let result = (|| {
+                    venom::project_file::save(&path, &project)?;
+                    if let Some(bindings) = bindings {
+                        bindings.persist()?;
+                    }
+                    Ok(tr("Project saved").into())
+                })();
+                let _ = sender.send((Some(project), result));
+                ctx.request_repaint();
+            }) {
+            Ok(_) => {
+                self.save_job = Some(receiver);
+                self.pending_binding_save = pending;
+                self.status = None;
+            }
+            Err(error) => {
+                self.after_save = None;
+                self.status = Some(Err(error));
+            }
         }
     }
 }

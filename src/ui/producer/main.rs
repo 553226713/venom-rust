@@ -3,11 +3,16 @@ mod app;
 mod audio_device;
 mod batch_drag;
 mod binding_save;
+mod calibration_drag;
+mod calibration_handle;
+mod calibration_nudge;
 mod clipboard_target;
 mod crop_handle;
 mod cue_drag;
 mod cue_marquee;
 mod cut_drag;
+#[path = "../dialog/mod.rs"]
+mod dialog;
 mod file_picker;
 #[path = "../frame_texture.rs"]
 mod frame_texture;
@@ -15,6 +20,7 @@ mod home;
 mod inspector;
 #[path = "../layer_geometry.rs"]
 mod layer_geometry;
+mod layout_calibration;
 mod layout_canvas;
 mod layout_routing;
 mod layout_screens;
@@ -30,6 +36,8 @@ mod media_import_progress;
 mod media_library;
 #[path = "../output_routing/mod.rs"]
 mod output_routing;
+#[path = "../output_warp.rs"]
+mod output_warp;
 mod pending_action;
 mod picker_kind;
 mod placement_drag;
@@ -52,9 +60,12 @@ mod shape_editor;
 mod shape_mask;
 mod stage_action;
 mod stage_placement;
+mod stage_preview;
 mod stage_setup;
 mod stage_view;
 mod stage_viewport;
+#[path = "../test_pattern.rs"]
+mod test_pattern;
 mod theme;
 mod timeline_annotations;
 mod timeline_command;
@@ -70,6 +81,8 @@ mod timeline_window;
 mod track_header;
 mod track_rename;
 mod track_rows;
+#[path = "../warp_map.rs"]
+mod warp_map;
 
 use std::{error::Error, path::PathBuf};
 

@@ -8,7 +8,10 @@ use venom::{
 };
 
 use super::{
-    layout_routing::LayoutRouting, screen_properties::ScreenProperties, stage_view::output_color,
+    dialog::{ConfirmAction, ConfirmDialog},
+    layout_routing::LayoutRouting,
+    screen_properties::ScreenProperties,
+    stage_view::output_color,
     theme,
 };
 
@@ -16,7 +19,6 @@ use super::{
 pub struct LayoutScreens {
     pub selected: Option<String>,
     pub preview: Option<String>,
-    pub edit_masks: Option<String>,
     properties: Option<ScreenProperties>,
     confirm_delete: Option<String>,
     listed_selection: Option<String>,
@@ -185,36 +187,39 @@ impl LayoutScreens {
                 .flat_map(|layer| &layer.cues)
                 .filter(|cue| cue.output_id.as_ref() == Some(id))
                 .count();
-            let modal =
-                egui::Modal::new(egui::Id::unique("layout-delete-screen")).show(ctx, |ui| {
-                    ui.label(theme::title(&venom::localization::message(
-                        "Delete {name}?",
-                        &[("name", &screen.display_name())],
-                    )));
-                    if references > 0 {
-                        ui.label(venom::localization::message(
-                            "{count} assigned cue(s) will move to the full stage.",
-                            &[("count", &references)],
-                        ));
-                    }
-                    if let Some(error) = error {
-                        ui.colored_label(theme::ERROR, error);
-                    }
-                    ui.horizontal(|ui| {
-                        let cancel = ui.button(tr("Cancel")).clicked();
-                        let delete = ui.button(tr("Delete")).clicked();
-                        (delete, cancel)
-                    })
-                    .inner
-                });
-            let (delete, cancel) = modal.inner;
-            (
-                delete.then(|| ScreenEdit::Delete {
-                    id: id.clone(),
-                    move_cues_to_stage: references > 0,
-                }),
-                cancel || modal.should_close(),
+            let mut prompt =
+                venom::localization::message("Delete {name}?", &[("name", &screen.display_name())]);
+            if references > 0 {
+                prompt.push('\n');
+                prompt.push_str(&venom::localization::message(
+                    "{count} assigned cue(s) will move to the full stage.",
+                    &[("count", &references)],
+                ));
+            }
+            if let Some(error) = error {
+                prompt.push('\n');
+                prompt.push_str(error);
+            }
+            let choice = ConfirmDialog::new(
+                ("layout-delete-screen", id.clone()),
+                tr("Delete screen"),
+                prompt,
             )
+            .primary(tr("Delete"))
+            .cancel(tr("Cancel"))
+            .danger()
+            .show(ctx);
+            match choice {
+                Some(ConfirmAction::Primary) => (
+                    Some(ScreenEdit::Delete {
+                        id: id.clone(),
+                        move_cues_to_stage: references > 0,
+                    }),
+                    false,
+                ),
+                Some(ConfirmAction::Cancelled | ConfirmAction::Dismissed) => (None, true),
+                Some(ConfirmAction::Secondary) | None => (None, false),
+            }
         } else {
             return None;
         };
@@ -239,11 +244,6 @@ impl LayoutScreens {
         }
         if ui.button(tr("Preview screen")).clicked() {
             self.preview = Some(screen.id.clone());
-            ui.close();
-        }
-        if ui.button(tr("Edit output masks…")).clicked() {
-            self.select(Some(screen.id.clone()));
-            self.edit_masks = Some(screen.id.clone());
             ui.close();
         }
         if ui.button(tr("Duplicate")).clicked() {

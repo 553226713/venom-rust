@@ -17,6 +17,11 @@ pub fn thumbnail(path: &Path, asset: &AssetRef) -> io::Result<image::RgbaImage> 
                 .next_frame()?
                 .ok_or_else(|| io::Error::other("Video has no preview frame"))?
         }
+        AssetRef::File { .. } => {
+            return Err(io::Error::other(
+                "File assets do not have a visual thumbnail",
+            ));
+        }
         AssetRef::TestPattern => return Err(io::Error::other("Expected media for the thumbnail")),
     };
     let [width, height] = frame.size;

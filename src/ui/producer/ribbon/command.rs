@@ -20,6 +20,7 @@ pub enum RibbonCommand {
     DeleteCue,
     Undo,
     Redo,
+    History,
     Play,
     Go,
     Sections,
@@ -53,6 +54,7 @@ impl RibbonCommand {
             Self::DeleteCue => tr("Delete"),
             Self::Undo => tr("Undo"),
             Self::Redo => tr("Redo"),
+            Self::History => tr("History"),
             Self::Play => tr("Play"),
             Self::Go => tr("GO"),
             Self::Sections => tr("Sections"),
@@ -86,6 +88,7 @@ impl RibbonCommand {
             Self::DeleteCue => tr("Delete the selected cue"),
             Self::Undo => tr("Undo the last edit"),
             Self::Redo => tr("Redo the last undone edit"),
+            Self::History => tr("Show the edit history and jump to an earlier state"),
             Self::Play => tr("Play the stage preview from the playhead"),
             Self::Go => tr("Start preview or advance past a waiting or looping section"),
             Self::Sections => tr("Select the next programme section"),
@@ -266,6 +269,10 @@ impl RibbonCommand {
             Self::Redo => {
                 path(&[(11., 3.), (16., 8.), (11., 13.)]);
                 path(&[(16., 8.), (4., 8.), (1., 11.), (1., 15.)]);
+            }
+            Self::History => {
+                painter.circle_stroke(center, 7.0, stroke);
+                path(&[(9., 4.), (9., 9.), (13., 11.)]);
             }
             Self::First | Self::Previous => {
                 path(&[(12., 3.), (6., 9.), (12., 15.)]);

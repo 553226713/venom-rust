@@ -7,6 +7,7 @@ use std::{
 use venom::localization::tr;
 
 mod clipboard;
+mod history;
 mod inspector;
 mod media_assets;
 mod playback_panels;
@@ -17,12 +18,14 @@ mod timeline;
 
 use eframe::egui;
 use venom::{
+    model::Project,
     playback::{PlaybackCommand, PlaybackSnapshot, PlaybackState},
     producer::{CueEdit, Document, PreviewTransport},
 };
 
 use super::{
     clipboard_target::ClipboardTarget,
+    dialog::{ConfirmAction, ConfirmDialog},
     file_picker,
     inspector::InspectorPanel,
     live_panel::LivePanel,
@@ -44,6 +47,7 @@ use super::{
 };
 
 type FileResult = (Option<Document>, io::Result<String>);
+type SaveResult = (Option<Project>, io::Result<String>);
 
 pub struct ProducerApp {
     ribbon: Ribbon,
@@ -67,11 +71,13 @@ pub struct ProducerApp {
     confirmation: Option<PendingAction>,
     after_save: Option<PendingAction>,
     job: Option<Receiver<FileResult>>,
+    save_job: Option<Receiver<SaveResult>>,
     status: Option<io::Result<String>>,
     allow_close: bool,
     recent: RecentProjects,
     pending_binding_save: Option<super::binding_save::BindingSave>,
     opening_project: bool,
+    history_open: bool,
 }
 
 impl ProducerApp {
@@ -103,11 +109,13 @@ impl ProducerApp {
             confirmation: None,
             after_save: None,
             job: None,
+            save_job: None,
             status,
             allow_close: false,
             recent,
             pending_binding_save: None,
             opening_project: false,
+            history_open: false,
         };
         if let Some(path) = path {
             app.perform(PendingAction::Open(path), ctx);
@@ -151,11 +159,6 @@ impl ProducerApp {
             ),
         };
         self.job = None;
-        if let Some(save) = self.pending_binding_save.take()
-            && result.is_ok()
-        {
-            self.stage.binding_saved(save);
-        }
         let opened = std::mem::take(&mut self.opening_project) && result.is_ok();
         if let Some(document) = document {
             let switched = self
@@ -188,7 +191,6 @@ impl ProducerApp {
             self.document = Some(document);
         }
 
-        let next = self.after_save.take();
         let success = result.is_ok();
         self.status = Some(result);
         if let Some((id, frame)) = self.after_cue_edit.take()
@@ -197,12 +199,54 @@ impl ProducerApp {
             self.select(SelectionTarget::Cue(id), SelectionOrigin::Timeline);
             self.preview_command(PlaybackCommand::Seek(frame));
         }
-        if success && let Some(action) = next {
+    }
+
+    fn finish_save_job(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.save_job else {
+            return;
+        };
+        let (saved_project, result) = match job.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(60));
+                return;
+            }
+            Err(TryRecvError::Disconnected) => (
+                None,
+                Err(io::Error::other(tr("File operation interrupted"))),
+            ),
+        };
+        self.save_job = None;
+        let success = result.is_ok();
+        if success
+            && let (Some(document), Some(saved_project)) = (&mut self.document, saved_project)
+            && document.project() == &saved_project
+        {
+            document.mark_saved();
+        }
+        if let Some(save) = self.pending_binding_save.take()
+            && success
+        {
+            self.stage.binding_saved(save);
+        }
+        self.status = Some(result);
+        if success && let Some(action) = self.after_save.take() {
             self.perform(action, ctx);
+        } else if !success {
+            self.after_save = None;
         }
     }
 
     fn perform(&mut self, action: PendingAction, ctx: &egui::Context) {
+        if self.save_job.is_some()
+            && matches!(
+                &action,
+                PendingAction::Open(_) | PendingAction::Create(_) | PendingAction::Home
+            )
+        {
+            self.after_save = Some(action);
+            return;
+        }
         match action {
             action @ (PendingAction::Open(_) | PendingAction::Create(_)) => {
                 let (path, create) = match action {
@@ -331,41 +375,33 @@ impl ProducerApp {
     }
 
     fn show_confirmation(&mut self, ctx: &egui::Context) {
-        if self.confirmation.is_none() {
+        let Some(action) = self.confirmation.take() else {
             return;
-        }
-        let modal = egui::Modal::new(egui::Id::unique("unsaved_changes")).show(ctx, |ui| {
-            ui.heading(tr("Unsaved changes"));
-            ui.label(tr("Save the current project before leaving?"));
-            ui.horizontal(|ui| {
-                if ui.button(tr("Save")).clicked() {
-                    self.after_save = self.confirmation.take();
-                    self.save(ctx);
-                }
-                if ui.button(tr("Discard")).clicked()
-                    && let Some(action) = self.confirmation.take()
-                {
-                    self.perform(action, ctx);
-                }
-                if ui.button(tr("Cancel")).clicked() {
-                    self.confirmation = None;
-                }
-            });
-        });
-        if modal.should_close() {
-            self.confirmation = None;
+        };
+        let choice = ConfirmDialog::new(
+            "unsaved_changes",
+            tr("Unsaved changes"),
+            tr("Save the current project before leaving?"),
+        )
+        .primary(tr("Save"))
+        .secondary(tr("Discard"))
+        .cancel(tr("Cancel"))
+        .show(ctx);
+        match choice {
+            Some(ConfirmAction::Primary) => {
+                self.after_save = Some(action);
+                self.save(ctx);
+            }
+            Some(ConfirmAction::Secondary) => self.perform(action, ctx),
+            Some(ConfirmAction::Cancelled | ConfirmAction::Dismissed) => {}
+            None => self.confirmation = Some(action),
         }
     }
 
     fn show_ribbon(&mut self, ui: &mut egui::Ui, workspace: egui::Id) {
         use egui::{Key, Modifiers};
         let ctx = ui.ctx().clone();
-        let enabled = self.job.is_none()
-            && self.picker.is_none()
-            && self.confirmation.is_none()
-            && self.settings.is_none()
-            && self.publications.is_none()
-            && !self.stage.modal_open();
+        let enabled = self.job.is_none() && !self.dialog_open(&ctx);
         let selected = self
             .timeline_view
             .selected()
@@ -379,6 +415,7 @@ impl ProducerApp {
             self.timeline_view.selected_ids().len(),
             (enabled, dirty),
         );
+        let text_editing = ctx.text_edit_focused();
         let shortcut = if enabled {
             ctx.input_mut(|input| {
                 if input.consume_key(Modifiers::COMMAND, Key::N) {
@@ -387,6 +424,14 @@ impl ProducerApp {
                     Some(RibbonCommand::Open)
                 } else if input.consume_key(Modifiers::COMMAND, Key::S) && self.project_dirty() {
                     Some(RibbonCommand::Save)
+                } else if !text_editing
+                    && input.consume_key(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z)
+                {
+                    Some(RibbonCommand::Redo)
+                } else if !text_editing && input.consume_key(Modifiers::COMMAND, Key::Z) {
+                    Some(RibbonCommand::Undo)
+                } else if !text_editing && input.consume_key(Modifiers::COMMAND, Key::Y) {
+                    Some(RibbonCommand::Redo)
                 } else {
                     None
                 }
@@ -445,16 +490,13 @@ impl ProducerApp {
                     );
                 }
                 RibbonCommand::Undo | RibbonCommand::Redo => {
-                    self.preview_command(PlaybackCommand::Pause);
-                    if let Some(document) = &mut self.document {
-                        if matches!(command, RibbonCommand::Undo) {
-                            document.undo();
-                        } else {
-                            document.redo();
-                        }
-                        self.position = self.transport.snapshot(document.project());
-                    }
+                    self.history_step(if matches!(command, RibbonCommand::Undo) {
+                        venom::producer::HistoryDirection::Undo
+                    } else {
+                        venom::producer::HistoryDirection::Redo
+                    });
                 }
+                RibbonCommand::History => self.history_open = !self.history_open,
                 RibbonCommand::Sections => {
                     if let Some(document) = &self.document {
                         let playhead = self.position.frame;
@@ -572,6 +614,11 @@ impl ProducerApp {
                 ui.spinner();
                 ui.label(tr("Working…"));
             });
+        } else if self.save_job.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tr("Saving…"));
+            });
         } else if let Some(status) = &self.status {
             let text = match status {
                 Ok(message) => egui::RichText::new(tr(message)).color(theme::GOOD),
@@ -580,7 +627,23 @@ impl ProducerApp {
             let tooltip = text.text().to_owned();
             ui.add(egui::Label::new(text).truncate())
                 .on_hover_text(tooltip);
+        } else {
+            ui.label(theme::muted(tr("Ready")));
         }
+    }
+
+    /// True when any modal or native picker is active.
+    ///
+    /// `top_modal_layer` is retained by egui across frames, so dialogs owned by
+    /// child panels (media folders, inspector confirmations, timeline renames)
+    /// are covered even though the app does not keep a separate flag for them.
+    fn dialog_open(&self, ctx: &egui::Context) -> bool {
+        self.confirmation.is_some()
+            || self.settings.is_some()
+            || self.publications.is_some()
+            || self.picker.is_some()
+            || self.stage.modal_open()
+            || ctx.memory(|memory| memory.top_modal_layer().is_some())
     }
 }
 
@@ -595,6 +658,7 @@ impl eframe::App for ProducerApp {
             _ => {}
         }
         self.finish_job(&ctx);
+        self.finish_save_job(&ctx);
         self.finish_media_import(&ctx);
         if let Some(document) = &self.document {
             self.position = self.transport.snapshot(document.project());
@@ -603,7 +667,7 @@ impl eframe::App for ProducerApp {
             if let Some(import) = &self.media_import {
                 import.cancel();
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            } else if self.job.is_some() {
+            } else if self.job.is_some() || self.save_job.is_some() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             } else if self.project_dirty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -618,23 +682,26 @@ impl eframe::App for ProducerApp {
         egui::Panel::top("ribbon")
             .frame(theme::panel(theme::BAR, 16, 7))
             .show(ui, |ui| self.show_ribbon(ui, workspace));
-        if self.job.is_some() || self.status.is_some() {
+        if self.document.is_some()
+            || self.job.is_some()
+            || self.save_job.is_some()
+            || self.status.is_some()
+        {
             egui::Panel::bottom("status")
+                .exact_size(24.0)
                 .frame(theme::panel(theme::BAR, 14, 3))
                 .show(ui, |ui| self.status(ui));
         }
+        let timeline_enabled = self.job.is_none() && !self.dialog_open(&ctx);
         if self.ribbon.show_timeline
             && let Some(document) = &self.document
         {
             let selection_before = self.timeline_view.selected_ids().to_vec();
             let interaction = self.timeline_dock.show(ui, |ui| {
-                ui.add_enabled_ui(
-                    self.job.is_none() && self.settings.is_none() && self.publications.is_none(),
-                    |ui| {
-                        self.timeline_view
-                            .draw(ui, document.project(), self.position.frame)
-                    },
-                )
+                ui.add_enabled_ui(timeline_enabled, |ui| {
+                    self.timeline_view
+                        .draw(ui, document.project(), self.position.frame)
+                })
                 .inner
             });
             if let Some(target) = interaction.selection {
@@ -704,6 +771,7 @@ impl eframe::App for ProducerApp {
             &self.transport,
             self.timeline_view.solo(),
         );
+        self.show_history(&ctx);
         if self.position.state == PlaybackState::Playing {
             ctx.request_repaint_after(std::time::Duration::from_millis(8));
         }

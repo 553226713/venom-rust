@@ -8,6 +8,10 @@ use eframe::{
     },
 };
 
+use venom::model::ColorCorrection;
+
+use crate::output_warp::OutputWarp;
+
 use super::{BlendImage, blend_pipeline::BlendPipeline, blend_slot::BlendSlot};
 
 type ShapeInputs = (
@@ -22,18 +26,23 @@ pub(super) struct BlendCallback {
     pub(super) weights: [f32; 2],
     image_rect: [[f32; 4]; 2],
     clip: [[f32; 4]; 2],
+    warp: Option<(OutputWarp, [f32; 4])>,
+    color: ColorCorrection,
     pub(super) format: wgpu::TextureFormat,
     pub(super) slot: Arc<Mutex<BlendSlot>>,
     bindings: OnceLock<wgpu::BindGroup>,
 }
 
 impl BlendCallback {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         images: [BlendImage; 2],
         weights: [f32; 2],
         image_rect: [[f32; 4]; 2],
         clip: [[f32; 4]; 2],
         shapes: ShapeInputs,
+        warp: Option<(OutputWarp, [f32; 4])>,
+        color: ColorCorrection,
         format: wgpu::TextureFormat,
         slot: Arc<Mutex<BlendSlot>>,
     ) -> Self {
@@ -43,6 +52,8 @@ impl BlendCallback {
             weights,
             image_rect,
             clip,
+            warp,
+            color,
             format,
             slot,
             bindings: OnceLock::new(),
@@ -65,6 +76,7 @@ impl CallbackTrait for BlendCallback {
         let pipeline = resources.get::<BlendPipeline>().unwrap();
         let mut slot = self.slot.lock().unwrap();
         let views = slot.views(device, queue, &self.images);
+        let warp_view = slot.warp_view(device, queue, self.warp.as_ref().map(|(warp, _)| warp));
         let (shapes, stage, pixels) = &self.shapes;
         let masks: [_; 2] = std::array::from_fn(|index| {
             slot.masks[index].view(device, queue, shapes[index].as_ref(), *pixels)
@@ -76,6 +88,12 @@ impl CallbackTrait for BlendCallback {
                 0.0
             }
         };
+        let (warp, rect, enabled) = self
+            .warp
+            .as_ref()
+            .map_or(([0.0; 9], [0.0, 0.0, 1.0, 1.0], 0.0), |(_, rect)| {
+                ([0.0; 9], *rect, 1.0)
+            });
         let params = [
             self.image_rect[0],
             self.image_rect[1],
@@ -85,10 +103,24 @@ impl CallbackTrait for BlendCallback {
                 if self.format.is_srgb() { 1.0 } else { 0.0 },
                 0.0,
             ],
-            [pattern(0), pattern(1), 0.0, 0.0],
+            [pattern(0), pattern(1), enabled, 0.0],
             self.clip[0],
             self.clip[1],
             *stage,
+            [warp[0], warp[1], warp[2], 0.0],
+            [warp[3], warp[4], warp[5], 0.0],
+            [warp[6], warp[7], warp[8], 0.0],
+            rect,
+            [
+                self.color.brightness,
+                self.color.contrast,
+                self.color.gamma,
+                if self.color == ColorCorrection::neutral() {
+                    0.0
+                } else {
+                    1.0
+                },
+            ],
         ];
         let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("scene crossfade parameters"),
@@ -128,6 +160,10 @@ impl CallbackTrait for BlendCallback {
                     wgpu::BindGroupEntry {
                         binding: 5,
                         resource: wgpu::BindingResource::TextureView(&masks[1]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&warp_view),
                     },
                 ],
             }));

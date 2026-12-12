@@ -2,6 +2,8 @@ use std::io;
 
 use crate::model::{SectionEnd, ShowSection};
 
+use super::{EditCommand, EditContext, EditLabel};
+
 pub enum SectionEdit {
     Add(u64),
     Update(ShowSection),
@@ -9,7 +11,7 @@ pub enum SectionEdit {
 }
 
 impl SectionEdit {
-    pub(super) fn apply(self, sections: &mut Vec<ShowSection>, duration: u64) -> io::Result<()> {
+    pub(super) fn apply_to(self, sections: &mut Vec<ShowSection>, duration: u64) -> io::Result<()> {
         let index = |id: &str| {
             sections
                 .iter()
@@ -52,6 +54,27 @@ impl SectionEdit {
         }
         sections.sort_by_key(|section| section.start_frame);
         Ok(())
+    }
+}
+
+impl EditCommand for SectionEdit {
+    type Output = ();
+
+    fn label(&self) -> EditLabel {
+        EditLabel::new(match self {
+            Self::Add(_) => "Add section",
+            Self::Update(_) => "Update section",
+            Self::Delete(_) => "Delete section",
+        })
+    }
+
+    fn apply(
+        self,
+        project: &mut crate::model::Project,
+        _context: &EditContext<'_>,
+    ) -> io::Result<()> {
+        let duration = project.duration_frames();
+        self.apply_to(&mut project.timeline_settings.sections, duration)
     }
 }
 

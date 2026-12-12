@@ -70,6 +70,25 @@ fn ingest_is_content_addressed_portable_and_deduplicated() {
 }
 
 #[test]
+fn arbitrary_files_are_stored_as_attachments() {
+    let directory = TestDirectory::new();
+    let project = directory.path().join("show.venom.json");
+    let source = directory.path().join("brief.PDF");
+    fs::write(&source, b"%PDF-1.7 attachment").unwrap();
+    let store = ProjectAssetStore::new(&project).unwrap();
+
+    let stored = ingest(&store, &source);
+
+    assert!(
+        matches!(&stored.content, AssetRef::File { extension, .. } if extension == "pdf"),
+        "unexpected content: {:?}",
+        stored.content
+    );
+    assert!(directory.path().join(&stored.source).is_file());
+    assert_eq!(stored.size_bytes, source.metadata().unwrap().len());
+}
+
+#[test]
 fn ingest_repairs_a_corrupt_object_and_restore_requires_exact_content() {
     let directory = TestDirectory::new();
     let project = directory.path().join("show.venom.json");

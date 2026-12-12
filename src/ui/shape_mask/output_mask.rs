@@ -19,7 +19,7 @@ impl OutputMask {
         masks: &[ProjectionShape],
         pixels: [usize; 2],
     ) {
-        self.draw_at(painter, rect, masks, pixels, resolution(pixels, 4096));
+        self.draw_at(painter, rect, masks, pixels, resolution(pixels, 2048));
     }
 
     pub fn draw_at(

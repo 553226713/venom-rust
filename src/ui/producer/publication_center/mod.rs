@@ -12,7 +12,10 @@ use venom::{
     project_file,
 };
 
-use crate::theme;
+use crate::{
+    dialog::{BaseDialog, ConfirmAction, ConfirmDialog},
+    theme,
+};
 
 mod chrome;
 mod format;
@@ -21,7 +24,6 @@ mod table;
 pub(super) const KEEP_VERSIONS: usize = 10;
 
 pub(super) enum Action {
-    Close,
     Publish,
     Activate(u64),
     Verify(u64),
@@ -68,16 +70,21 @@ impl PublicationCenter {
     /// Returns true when the dialog should close.
     pub fn show(&mut self, ctx: &egui::Context, document: Option<&Document>) -> bool {
         let width = (ctx.content_rect().width() - 96.0).clamp(520.0, 720.0);
-        let modal = egui::Modal::new(egui::Id::unique("publication-center")).show(ctx, |ui| {
-            ui.set_width(width);
+        let modal = BaseDialog::new(
+            egui::Id::unique("publication-center"),
+            tr("Publication center"),
+        )
+        .subtitle(tr(
+            "Versions store references only. Media is never copied, so a version is usually under 100 KB.",
+        ))
+        .width(width)
+        .closable(self.confirm_delete.is_none() && !self.confirm_prune)
+        .show(ctx, |ui| {
             let mut action = None;
-            if self.header(ui) {
-                action = Some(Action::Close);
-            }
             ui.add_space(6.0);
             self.current_bar(ui, document, &mut action);
             ui.add_space(6.0);
-            self.version_header(ui, &mut action);
+            self.version_header(ui);
             self.table(ui);
             ui.add_space(6.0);
             self.actions(ui, &mut action);
@@ -97,10 +104,61 @@ impl PublicationCenter {
             }
             action
         });
-        let dismissed = modal.should_close();
+        let dismissed = modal.closed;
         let action = modal.inner;
-        let close = matches!(action, Some(Action::Close)) || dismissed;
+        let close = dismissed;
         if let Some(action) = action {
+            self.perform(action, document);
+        }
+        let mut confirmed = None;
+        if self.confirm_prune {
+            let choice = ConfirmDialog::new(
+                "publication-prune",
+                tr("Clean old versions"),
+                message(
+                    "Keep the newest {count} versions, the broadcast version and labeled versions?",
+                    &[("count", &KEEP_VERSIONS)],
+                ),
+            )
+            .primary(tr("Clean"))
+            .cancel(tr("Cancel"))
+            .show(ctx);
+            match choice {
+                Some(ConfirmAction::Primary) => {
+                    self.confirm_prune = false;
+                    confirmed = Some(Action::Prune);
+                }
+                Some(ConfirmAction::Cancelled | ConfirmAction::Dismissed) => {
+                    self.confirm_prune = false;
+                }
+                Some(ConfirmAction::Secondary) | None => {}
+            }
+        }
+        if let Some(revision) = self.confirm_delete {
+            let choice = ConfirmDialog::new(
+                ("publication-delete", revision),
+                tr("Delete version"),
+                message(
+                    "Delete revision {revision}? Media is not deleted.",
+                    &[("revision", &revision)],
+                ),
+            )
+            .primary(tr("Delete"))
+            .cancel(tr("Cancel"))
+            .danger()
+            .show(ctx);
+            match choice {
+                Some(ConfirmAction::Primary) => {
+                    self.confirm_delete = None;
+                    confirmed = Some(Action::Delete(revision));
+                }
+                Some(ConfirmAction::Cancelled | ConfirmAction::Dismissed) => {
+                    self.confirm_delete = None;
+                }
+                Some(ConfirmAction::Secondary) | None => {}
+            }
+        }
+        if let Some(action) = confirmed {
             self.perform(action, document);
         }
         close
@@ -110,7 +168,6 @@ impl PublicationCenter {
         self.error = None;
         self.notice = None;
         match action {
-            Action::Close => {}
             Action::Publish => {
                 let Some(document) = document else {
                     self.error = Some(tr("Open a project before publishing.").into());

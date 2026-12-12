@@ -87,7 +87,7 @@ impl StageView {
             } else {
                 None
             };
-            let mut frames = self.preview.frames(document, frame, &[], solo);
+            let mut frames = self.preview_renderer.frames(document, frame, &[], solo);
             let draft_shape = self
                 .shape_editor
                 .draft()
@@ -102,7 +102,17 @@ impl StageView {
                 }
             }
             // Keep the draft owned locally while draw_media updates the texture caches.
-            self.draw_media(ui.ctx(), &painter, canvas, scale, &frames, engine_pixels);
+            self.preview_renderer.draw(
+                &painter,
+                canvas,
+                scale,
+                &frames,
+                None,
+                engine_pixels,
+                true,
+                true,
+                false,
+            );
             if output.is_some() {
                 let composed;
                 let visible = if let Some(draft) = valid {

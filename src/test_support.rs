@@ -2,7 +2,7 @@
 
 /// A minimal current-format dual-output project shared by unit tests.
 pub const DUAL_PROJECTION: &str = r#"{
-    "format_version": 3,
+    "format_version": 1,
     "id": "dual-projection-test",
     "name": "Dual Projection Test",
     "frame_rate": { "numerator": 30, "denominator": 1 },

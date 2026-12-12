@@ -2,7 +2,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use super::{AssetManifest, AssetRef, Cue, FrameRate, Timeline};
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct Show {
     pub revision: u64,
     pub timeline: Timeline,

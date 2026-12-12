@@ -88,6 +88,7 @@ impl AssetCatalog {
             AssetRef::Media { .. } => {
                 VideoProbe::open(path)?;
             }
+            AssetRef::File { .. } => {}
             AssetRef::TestPattern => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,

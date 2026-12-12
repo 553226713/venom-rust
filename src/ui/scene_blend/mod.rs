@@ -2,6 +2,7 @@ mod blend_callback;
 mod blend_image;
 mod blend_pipeline;
 mod blend_slot;
+mod output_finish;
 mod shape_texture;
 
 use std::sync::{Arc, Mutex};
@@ -11,11 +12,13 @@ use eframe::{
     egui_wgpu::{Callback, wgpu},
 };
 
-use crate::{layer_geometry::LayerGeometry, scene_geometry::fitted_rect};
+use crate::{layer_geometry::LayerGeometry, output_warp::OutputWarp, scene_geometry::fitted_rect};
+use venom::model::ColorCorrection;
 
 use blend_callback::BlendCallback;
 pub use blend_image::BlendImage;
 use blend_slot::BlendSlot;
+pub(crate) use output_finish::draw_output_finish;
 
 const FORMAT_ID: &str = "scene-blend-format";
 
@@ -37,6 +40,7 @@ impl SceneBlend {
         self.slots.truncate(layer_count);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         painter: &egui::Painter,
@@ -49,11 +53,16 @@ impl SceneBlend {
             egui::Rect,
             [usize; 2],
         ),
+        warp: Option<&OutputWarp>,
+        color: ColorCorrection,
     ) {
-        let visible = geometry[0]
+        let mut visible = geometry[0]
             .bounds()
             .union(geometry[1].bounds())
             .intersect(painter.clip_rect());
+        if let Some(warp) = warp {
+            visible = visible.union(warp.view()).intersect(painter.clip_rect());
+        }
         if !visible.is_positive() {
             return;
         }
@@ -77,6 +86,12 @@ impl SceneBlend {
             normalize(rect)
         });
         let clip = geometry.map(|part| normalize(part.bounds()));
+        let warp = warp.map(|warp| {
+            let view = warp.view();
+            let origin = (view.min - visible.min) / visible.size();
+            let size = view.size() / visible.size();
+            (warp.clone(), [origin.x, origin.y, size.x, size.y])
+        });
         let weights = std::array::from_fn(|index| weights[index] * geometry[index].opacity);
         let format: Option<wgpu::TextureFormat> = painter
             .ctx()
@@ -97,6 +112,8 @@ impl SceneBlend {
                         normalize(masks.1),
                         masks.2,
                     ),
+                    warp,
+                    color,
                     format,
                     self.slots[index].clone(),
                 ),

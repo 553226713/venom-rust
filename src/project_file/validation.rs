@@ -67,6 +67,9 @@ pub fn validate(project: &Project) -> io::Result<()> {
         let valid_hash = match &asset.content {
             AssetRef::Media { id, format } => cache_filename(id, format.extension()).is_some(),
             AssetRef::Image { id, format } => cache_filename(id, format.extension()).is_some(),
+            AssetRef::File { id, extension } => {
+                cache_filename(id, extension).is_some() && valid_file_extension(extension)
+            }
             AssetRef::TestPattern => false,
         };
         if !valid_hash {
@@ -128,11 +131,40 @@ pub fn validate(project: &Project) -> io::Result<()> {
                 output.id
             )));
         }
+        if let Some(calibration) = &output.calibration {
+            calibration
+                .validate()
+                .map_err(|error| invalid(error.message()))?;
+        }
+        if !output.edge_blend.validate() {
+            return Err(invalid(format!(
+                "Output {:?} has invalid edge blend values",
+                output.id
+            )));
+        }
+        if !output.black_level.validate() {
+            return Err(invalid(format!(
+                "Output {:?} has invalid black level values",
+                output.id
+            )));
+        }
+        if !output.color.validate() {
+            return Err(invalid(format!(
+                "Output {:?} has invalid color correction values",
+                output.id
+            )));
+        }
     }
 
     let mut layers = HashSet::new();
     let mut cues = HashSet::new();
     let mut groups = HashMap::<&str, usize>::new();
+    let playable_assets: HashSet<&str> = project
+        .assets
+        .iter()
+        .filter(|asset| asset.is_playable())
+        .map(|asset| asset.id.as_str())
+        .collect();
     for layer in &project.layers {
         if let Some(placement) = layer.settings.placement {
             placement.validate()?;
@@ -178,6 +210,14 @@ pub fn validate(project: &Project) -> io::Result<()> {
                     cue.id
                 )));
             }
+            if let Some(id) = &cue.asset_id
+                && !playable_assets.contains(id.as_str())
+            {
+                return Err(invalid(format!(
+                    "Cue {:?} refers to a file that cannot be played on the timeline",
+                    cue.id
+                )));
+            }
             if let Some(id) = &cue.surface_id
                 && !surfaces.contains(id.as_str())
             {
@@ -200,6 +240,14 @@ pub fn validate(project: &Project) -> io::Result<()> {
         return Err(invalid("A cue group needs at least two members"));
     }
     Ok(())
+}
+
+fn valid_file_extension(extension: &str) -> bool {
+    !extension.is_empty()
+        && extension.len() <= 16
+        && extension
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric())
 }
 
 fn add_id<'a>(ids: &mut HashSet<&'a str>, id: &'a str, kind: &str) -> io::Result<()> {
