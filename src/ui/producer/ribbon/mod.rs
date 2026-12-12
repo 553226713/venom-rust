@@ -82,6 +82,13 @@ impl Ribbon {
                 ui.separator();
                 commands(
                     ui,
+                    tr("Delivery"),
+                    &[(RibbonCommand::Publish, has_project)],
+                    &mut activated,
+                );
+                ui.separator();
+                commands(
+                    ui,
                     tr("Preferences"),
                     &[(RibbonCommand::Settings, enabled)],
                     &mut activated,

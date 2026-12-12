@@ -1,4 +1,5 @@
 use super::media_drop::MediaDrop;
+use super::selection::SelectionTarget;
 use super::timeline_command::TimelineCommand;
 use venom::producer::CueEdit;
 
@@ -10,4 +11,5 @@ pub struct TimelineInteraction {
     pub media_drop: Option<MediaDrop>,
     pub error: Option<String>,
     pub command: Option<TimelineCommand>,
+    pub selection: Option<SelectionTarget>,
 }

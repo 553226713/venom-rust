@@ -6,8 +6,9 @@ use venom::{
 };
 
 use super::{
-    marker_rename::MarkerRename, theme, timeline_command::TimelineCommand,
-    timeline_interaction::TimelineInteraction, timeline_menus, timeline_window::TimelineWindow,
+    marker_rename::MarkerRename, selection::SelectionTarget, theme,
+    timeline_command::TimelineCommand, timeline_interaction::TimelineInteraction, timeline_menus,
+    timeline_window::TimelineWindow,
 };
 
 #[derive(Default)]
@@ -256,6 +257,7 @@ impl TimelineAnnotations {
                     section.name, section.start_frame
                 ));
             if response.clicked() && section.start_frame < duration {
+                interaction.selection = Some(SelectionTarget::Section(section.id.clone()));
                 interaction.seek = Some(section.start_frame);
             }
             response.context_menu(|ui| {
@@ -310,6 +312,7 @@ impl TimelineAnnotations {
                     self.drag = Some((marker.id.clone(), next));
                 }
             } else if response.clicked() {
+                interaction.selection = Some(SelectionTarget::Marker(marker.id.clone()));
                 interaction.seek = Some(marker.frame.min(duration.saturating_sub(1)));
             }
             response.context_menu(|ui| {

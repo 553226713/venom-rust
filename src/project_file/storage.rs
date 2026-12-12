@@ -38,10 +38,14 @@ pub fn load(path: &Path) -> io::Result<Project> {
     if header.format_version != Project::FORMAT_VERSION {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("Unsupported project version {}", header.format_version),
+            format!(
+                "Unsupported project version {} (expected {})",
+                header.format_version,
+                Project::FORMAT_VERSION
+            ),
         ));
     }
-    let project = serde_json::from_slice(&bytes).map_err(json_error)?;
+    let project: Project = serde_json::from_slice(&bytes).map_err(json_error)?;
     validate(&project)?;
     Ok(project)
 }
@@ -57,8 +61,9 @@ pub fn save(path: &Path, project: &Project) -> io::Result<()> {
 }
 
 fn write_project(path: &Path, project: &Project, replace: bool) -> io::Result<()> {
-    validate(project)?;
-    let mut bytes = serde_json::to_vec_pretty(project).map_err(json_error)?;
+    let project = project.clone();
+    validate(&project)?;
+    let mut bytes = serde_json::to_vec_pretty(&project).map_err(json_error)?;
     bytes.push(b'\n');
     if bytes.len() as u64 > MAX_BYTES {
         return Err(io::Error::new(

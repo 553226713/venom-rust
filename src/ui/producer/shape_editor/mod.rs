@@ -11,7 +11,7 @@ use venom::{
     producer::ShapeEdit,
 };
 
-use crate::theme;
+use crate::{selection::NodeRef, theme};
 pub use coordinates::Coordinates;
 use coordinates::{box_corners, handle};
 use drag::ShapeDrag;
@@ -32,6 +32,7 @@ pub struct ShapeEditor {
     draft: Option<ProjectionShape>,
     delete: Option<String>,
     error: Option<String>,
+    selection_event: Option<String>,
 }
 
 impl ShapeEditor {
@@ -54,6 +55,18 @@ impl ShapeEditor {
         self.draft.as_ref()
     }
 
+    pub fn selected_id(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    pub fn selected_nodes(&self) -> Vec<NodeRef> {
+        self.nodes.iter().copied().map(NodeRef::from).collect()
+    }
+
+    pub fn clear_nodes(&mut self) {
+        self.nodes.clear();
+    }
+
     pub fn dragging(&self) -> bool {
         self.drag.is_some() || self.pen_start.is_some()
     }
@@ -73,6 +86,11 @@ impl ShapeEditor {
             self.error = None;
             self.selected = Some(id);
         }
+        self.selection_event = self.selected.clone();
+    }
+
+    pub fn take_selection_event(&mut self) -> Option<String> {
+        self.selection_event.take()
     }
 
     fn save(&mut self, shape: ProjectionShape) -> Option<ShapeEdit> {
@@ -117,7 +135,6 @@ impl ShapeEditor {
         ui: &mut egui::Ui,
         shapes: &[ProjectionShape],
         extent: [i32; 2],
-        pixels: [usize; 2],
         users: impl Fn(&str) -> usize,
         editable: bool,
     ) -> Option<ShapeEdit> {
@@ -234,37 +251,10 @@ impl ShapeEditor {
                             self.pen = Some(Vec::new());
                             self.append_hole = true;
                         }
-                        let mut moving_node = false;
-                        if self.edit_nodes
-                            && self.nodes.len() == 1
-                            && let Some(&(contour, index)) = self.nodes.first()
-                            && let Some(node) = changed
-                                .outline
-                                .contours
-                                .get_mut(contour)
-                                .and_then(|path| path.get_mut(index))
-                        {
-                            for (axis, label) in ["X", "Y"].into_iter().enumerate() {
-                                let units = f64::from(extent[axis]) / pixels[axis] as f64;
-                                let mut coordinate = f64::from(node.position[axis]) / units;
-                                let response = ui.add(
-                                    egui::DragValue::new(&mut coordinate)
-                                        .range(-1e6..=1e6)
-                                        .speed(0.5)
-                                        .fixed_decimals(2)
-                                        .prefix(format!("{label} "))
-                                        .suffix(" px"),
-                                );
-                                if response.changed() {
-                                    node.position[axis] = (coordinate * units).round() as i32;
-                                }
-                                save |= response.drag_stopped()
-                                    || (response.changed() && !response.dragged());
-                                moving_node |= response.dragged();
-                            }
-                        }
-                        if moving_node {
-                            self.draft = Some(changed.clone());
+                        if self.edit_nodes && !self.nodes.is_empty() {
+                            ui.weak(tr(
+                                "Edit selected node positions and handles in the Inspector.",
+                            ));
                         }
                         if ui.button(tr("Delete shape…")).clicked() {
                             self.delete = Some(shape.id.clone());

@@ -46,7 +46,7 @@ impl LayoutCanvas {
                 && let Some((screen, handle)) = hit(origin)
             {
                 response.request_focus();
-                screens.selected = Some(screen.id.clone());
+                screens.select(Some(screen.id.clone()));
                 self.drag = Some((
                     origin,
                     ScreenDrag {
@@ -62,17 +62,20 @@ impl LayoutCanvas {
                 screens.open_properties(screen, routing);
             } else if response.clicked() && !ui.input(|i| i.key_down(Key::Space)) {
                 response.request_focus();
-                screens.selected = response
-                    .interact_pointer_pos()
-                    .and_then(hit)
-                    .map(|(screen, _)| screen.id.clone());
+                screens.select(
+                    response
+                        .interact_pointer_pos()
+                        .and_then(hit)
+                        .map(|(screen, _)| screen.id.clone()),
+                );
                 ui.ctx().request_repaint();
             } else if response.secondary_clicked() {
                 self.menu_at = response.interact_pointer_pos();
-                screens.selected = self
-                    .menu_at
-                    .and_then(hit)
-                    .map(|(screen, _)| screen.id.clone());
+                screens.select(
+                    self.menu_at
+                        .and_then(hit)
+                        .map(|(screen, _)| screen.id.clone()),
+                );
             } else if !ui.input(|i| i.key_down(Key::Space))
                 && let Some((_, handle)) = response.hover_pos().and_then(hit)
             {
@@ -173,7 +176,7 @@ impl LayoutCanvas {
                                 )
                                 .clicked()
                             {
-                                screens.selected = Some(screen.id.clone());
+                                screens.select(Some(screen.id.clone()));
                                 ui.close();
                             }
                         }

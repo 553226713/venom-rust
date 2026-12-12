@@ -1,36 +1,31 @@
-use std::{io, num::NonZeroU64, path::Path, time::Duration};
+use std::{io, num::NonZeroU64, path::Path, sync::atomic::AtomicBool, time::Duration};
 
 use crate::{
-    asset_manager::sha256,
-    media::{VideoProbe, image_format, read_image},
+    asset_manager::ProjectAssetStore,
+    media::VideoProbe,
     model::{AssetRef, MediaCue, Project, ProjectAsset, ProjectLayer},
     project_file,
 };
 
 pub(super) fn import(project_path: &Path, source: &Path) -> io::Result<ProjectAsset> {
-    if !source.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Expected a media file",
-        ));
-    }
-    let id = sha256(source)?;
-    let (content, video_duration) = if let Ok(format) = image_format(source) {
-        read_image(source, format)?;
-        (AssetRef::Image { id, format }, None)
-    } else {
-        let probe = VideoProbe::open(source)?;
-        (AssetRef::Media { id }, Some(probe.duration))
-    };
+    let stored = ProjectAssetStore::new(project_path)?.ingest(
+        source,
+        &AtomicBool::new(false),
+        &mut |_, _| {},
+    )?;
     let name = source
         .file_name()
         .ok_or_else(|| io::Error::other("Media file needs a name"))?;
     Ok(ProjectAsset {
         id: uuid::Uuid::new_v4().to_string(),
         name: name.to_string_lossy().into_owned(),
-        source: project_file::source_reference(project_path, source)?,
-        content,
-        video_duration,
+        source: stored.source,
+        content: stored.content,
+        managed: true,
+        size_bytes: Some(stored.size_bytes),
+        metadata: stored.metadata,
+        folder_id: None,
+        tags: Default::default(),
     })
 }
 
@@ -57,7 +52,9 @@ pub(super) fn place(
         ));
     }
     let duration = match asset.content {
-        AssetRef::Media { .. } => VideoProbe::open(&source)?.duration,
+        AssetRef::Media { .. } => asset
+            .duration()
+            .map_or(VideoProbe::open(&source)?.duration, |duration| duration),
         AssetRef::Image { .. } => Duration::from_secs(5),
         AssetRef::TestPattern => return Err(io::Error::other("Expected a media file")),
     };

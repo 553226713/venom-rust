@@ -7,7 +7,8 @@ use std::{
 
 use crate::{
     media::PcmTrack,
-    model::{AssetRef, Timeline},
+    model::{AssetManifest, AssetRef, Timeline},
+    protocol::{NodeAssetState, NodeAssetStatus},
 };
 
 use super::{media_key::MediaKey, prepared_media::PreparedMedia};
@@ -92,5 +93,39 @@ impl MediaCatalog {
             .as_ref()
             .map(|(_, error)| error.clone())
             .or_else(|| self.loaded.values().find_map(PreparedMedia::error))
+    }
+
+    pub(super) fn statuses(&self, manifest: &AssetManifest) -> Vec<NodeAssetStatus> {
+        manifest
+            .assets
+            .iter()
+            .filter_map(|asset| {
+                let content_id = asset.content.content_id()?;
+                let required: Vec<_> = self
+                    .required
+                    .iter()
+                    .filter(|(key, _)| key.asset.content_id() == Some(content_id))
+                    .map(|(key, _)| key)
+                    .collect();
+                let error = self
+                    .error
+                    .as_ref()
+                    .filter(|(key, _)| key.asset.content_id() == Some(content_id));
+                let state = if error.is_some() {
+                    NodeAssetState::Failed
+                } else if !required.is_empty()
+                    && required.iter().all(|key| self.loaded.contains_key(*key))
+                {
+                    NodeAssetState::Ready
+                } else {
+                    NodeAssetState::Waiting
+                };
+                Some(NodeAssetStatus {
+                    content_id: content_id.to_owned(),
+                    state,
+                    error: error.map(|(_, error)| error.clone()),
+                })
+            })
+            .collect()
     }
 }

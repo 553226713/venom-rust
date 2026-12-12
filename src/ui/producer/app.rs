@@ -6,9 +6,9 @@ use std::{
 };
 use venom::localization::tr;
 
-mod active_cues;
 mod clipboard;
 mod inspector;
+mod media_assets;
 mod playback_panels;
 mod projects;
 mod save_project;
@@ -23,18 +23,19 @@ use venom::{
 
 use super::{
     clipboard_target::ClipboardTarget,
-    cue_inspector::CueInspector,
     file_picker,
+    inspector::InspectorPanel,
     live_panel::LivePanel,
     media_drop::MediaDrop,
-    media_library::{MediaAction, MediaLibrary},
+    media_import_job::MediaImportJob,
+    media_library::MediaLibrary,
     pending_action::PendingAction,
     picker_kind::PickerKind,
-    placement_inspector::PlacementInspector,
     preview_sound::PreviewSound,
+    publication_center::PublicationCenter,
     recent_projects::RecentProjects,
     ribbon::{Ribbon, RibbonCommand},
-    section_panel::SectionPanel,
+    selection::{Selection, SelectionOrigin, SelectionTarget},
     settings_dialog::SettingsDialog,
     stage_view, theme,
     timeline_command::TimelineCommand,
@@ -49,12 +50,12 @@ pub struct ProducerApp {
     settings: Option<SettingsDialog>,
     timeline_dock: TimelineDock,
     timeline_view: TimelineView,
-    cue_inspector: CueInspector,
-    placement_inspector: PlacementInspector,
-    sections: SectionPanel,
-    section_error: Option<String>,
+    inspector: InspectorPanel,
+    selection: Selection,
     live: LivePanel,
+    publications: Option<PublicationCenter>,
     media_library: MediaLibrary,
+    media_import: Option<MediaImportJob>,
     after_cue_edit: Option<(String, u64)>,
     clipboard_target: Option<(std::time::Instant, ClipboardTarget)>,
     document: Option<Document>,
@@ -81,12 +82,12 @@ impl ProducerApp {
             settings: None,
             timeline_dock: TimelineDock::default(),
             timeline_view: TimelineView::default(),
-            cue_inspector: CueInspector::default(),
-            placement_inspector: PlacementInspector::default(),
-            sections: SectionPanel::default(),
-            section_error: None,
+            inspector: InspectorPanel::default(),
+            selection: Selection::default(),
             live: LivePanel::default(),
+            publications: None,
             media_library: MediaLibrary::default(),
+            media_import: None,
             after_cue_edit: None,
             clipboard_target: None,
             document: None,
@@ -180,9 +181,9 @@ impl ProducerApp {
                 self.stage.reset_media();
                 self.media_library = MediaLibrary::default();
                 self.timeline_view = TimelineView::default();
+                self.selection = Selection::default();
                 self.clipboard_target = None;
-                self.sections = SectionPanel::default();
-                self.section_error = None;
+                self.publications = None;
             }
             self.document = Some(document);
         }
@@ -193,7 +194,7 @@ impl ProducerApp {
         if let Some((id, frame)) = self.after_cue_edit.take()
             && success
         {
-            self.timeline_view.select(Some(id));
+            self.select(SelectionTarget::Cue(id), SelectionOrigin::Timeline);
             self.preview_command(PlaybackCommand::Seek(frame));
         }
         if success && let Some(action) = next {
@@ -241,6 +242,7 @@ impl ProducerApp {
             }
             PendingAction::Home => {
                 self.document = None;
+                self.selection = Selection::default();
                 self.stage.discard_routing();
                 self.status = None;
                 self.stage.show_preview();
@@ -276,6 +278,16 @@ impl ProducerApp {
         }
     }
 
+    fn open_publications(&mut self) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        match PublicationCenter::open(document.path()) {
+            Ok(center) => self.publications = Some(center),
+            Err(error) => self.status = Some(Err(error)),
+        }
+    }
+
     fn show_picker(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let Some(kind) = self.picker.take() else {
             return;
@@ -286,19 +298,21 @@ impl ProducerApp {
             .and_then(|document| document.path().parent())
             .map(Path::to_owned)
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-        let Some(path) = file_picker::pick_file(&kind, &directory, frame) else {
+        let paths = file_picker::pick_files(&kind, &directory, frame);
+        let Some(path) = paths.first().cloned() else {
             return;
         };
         match kind {
             PickerKind::NewProject => self.confirm_or_perform(PendingAction::Create(path), ctx),
             PickerKind::OpenProject => self.confirm_or_perform(PendingAction::Open(path), ctx),
-            PickerKind::Import => self.edit_media(ctx, move |document| {
-                document.import_media(&path)?;
-                Ok(tr("Media added to the library").into())
-            }),
+            PickerKind::Import => self.start_media_import(paths, ctx),
             PickerKind::Relink(id) => self.edit_media(ctx, move |document| {
                 document.relink(&id, &path)?;
                 Ok(tr("Media relinked. Save to keep the change.").into())
+            }),
+            PickerKind::Replace(id) => self.edit_media(ctx, move |document| {
+                document.replace_asset(&id, &path)?;
+                Ok(tr("Media replaced in every referencing cue").into())
             }),
         }
     }
@@ -350,6 +364,7 @@ impl ProducerApp {
             && self.picker.is_none()
             && self.confirmation.is_none()
             && self.settings.is_none()
+            && self.publications.is_none()
             && !self.stage.modal_open();
         let selected = self
             .timeline_view
@@ -391,6 +406,7 @@ impl ProducerApp {
                 RibbonCommand::Open => self.choose(PickerKind::OpenProject),
                 RibbonCommand::Save => self.save(&ctx),
                 RibbonCommand::Validate => self.validate(&ctx),
+                RibbonCommand::Publish => self.open_publications(),
                 RibbonCommand::Import => self.choose(PickerKind::Import),
                 RibbonCommand::First => self.preview_command(PlaybackCommand::Seek(0)),
                 RibbonCommand::Previous => self
@@ -439,7 +455,26 @@ impl ProducerApp {
                         self.position = self.transport.snapshot(document.project());
                     }
                 }
-                RibbonCommand::Sections => self.sections.open = !self.sections.open,
+                RibbonCommand::Sections => {
+                    if let Some(document) = &self.document {
+                        let playhead = self.position.frame;
+                        let section = document
+                            .project()
+                            .timeline_settings
+                            .sections
+                            .iter()
+                            .find(|section| section.start_frame >= playhead)
+                            .or_else(|| document.project().timeline_settings.sections.last());
+                        if let Some(section) = section {
+                            self.select(
+                                SelectionTarget::Section(section.id.clone()),
+                                SelectionOrigin::Timeline,
+                            );
+                        } else {
+                            self.status = Some(Ok(tr("No sections").into()));
+                        }
+                    }
+                }
                 RibbonCommand::LivePlayback => self.live.open = !self.live.open,
                 RibbonCommand::Go => {
                     self.stage.show_preview();
@@ -514,45 +549,6 @@ impl ProducerApp {
         }
     }
 
-    fn assets(&mut self, ui: &mut egui::Ui) {
-        let Some(document) = &self.document else {
-            return;
-        };
-        let command = self.media_library.draw(ui, document, self.job.is_none());
-        match command {
-            Some(MediaAction::Import) => self.choose(PickerKind::Import),
-            Some(MediaAction::Relink(id)) => self.choose(PickerKind::Relink(id)),
-            Some(MediaAction::Copy(id)) => self.copy_to_clipboard(ui.ctx(), &id, true),
-            Some(MediaAction::Paste) => self.request_paste(ui.ctx(), ClipboardTarget::MediaLibrary),
-            Some(MediaAction::Append(id)) => {
-                let frame = document
-                    .project()
-                    .layers
-                    .first()
-                    .and_then(|track| track.cues.last())
-                    .map_or(0, venom::model::MediaCue::end_frame);
-                self.place_media(
-                    ui.ctx(),
-                    MediaDrop {
-                        id,
-                        track: None,
-                        frame,
-                    },
-                );
-            }
-            Some(MediaAction::Rename { id, name }) => {
-                if let Some(document) = &mut self.document {
-                    self.status = Some(
-                        document
-                            .rename_asset(&id, &name)
-                            .map(|()| tr("Media renamed").into()),
-                    );
-                }
-            }
-            None => {}
-        }
-    }
-
     fn place_media(&mut self, ctx: &egui::Context, drop: MediaDrop) {
         if self.job.is_some() {
             return;
@@ -599,11 +595,15 @@ impl eframe::App for ProducerApp {
             _ => {}
         }
         self.finish_job(&ctx);
+        self.finish_media_import(&ctx);
         if let Some(document) = &self.document {
             self.position = self.transport.snapshot(document.project());
         }
         if !self.allow_close && ctx.input(|input| input.viewport().close_requested()) {
-            if self.job.is_some() {
+            if let Some(import) = &self.media_import {
+                import.cancel();
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            } else if self.job.is_some() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             } else if self.project_dirty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -626,13 +626,23 @@ impl eframe::App for ProducerApp {
         if self.ribbon.show_timeline
             && let Some(document) = &self.document
         {
+            let selection_before = self.timeline_view.selected_ids().to_vec();
             let interaction = self.timeline_dock.show(ui, |ui| {
-                ui.add_enabled_ui(self.job.is_none() && self.settings.is_none(), |ui| {
-                    self.timeline_view
-                        .draw(ui, document.project(), self.position.frame)
-                })
+                ui.add_enabled_ui(
+                    self.job.is_none() && self.settings.is_none() && self.publications.is_none(),
+                    |ui| {
+                        self.timeline_view
+                            .draw(ui, document.project(), self.position.frame)
+                    },
+                )
                 .inner
             });
+            if let Some(target) = interaction.selection {
+                self.select(target, SelectionOrigin::Timeline);
+            } else if selection_before != self.timeline_view.selected_ids() {
+                let ids = self.timeline_view.selected_ids().to_vec();
+                self.sync_cue_selection(&ids, SelectionOrigin::Timeline);
+            }
             if interaction.started_drag {
                 self.preview_command(PlaybackCommand::Pause);
                 self.stage.show_preview();
@@ -655,16 +665,18 @@ impl eframe::App for ProducerApp {
         }
         if self.document.is_some() && self.ribbon.show_media {
             egui::Panel::left("media")
-                .default_size(226.0)
-                .min_size(200.0)
+                .default_size(300.0)
+                .min_size(250.0)
+                .max_size(340.0)
                 .frame(theme::panel(theme::PANEL, 12, 12))
                 .resizable(true)
                 .show(ui, |ui| self.assets(ui));
         }
         if self.document.is_some() && self.ribbon.show_inspector {
             egui::Panel::right("inspector")
-                .default_size(239.0)
-                .min_size(196.0)
+                .default_size(320.0)
+                .min_size(280.0)
+                .max_size(480.0)
                 .frame(theme::panel(theme::PANEL, 13, 12))
                 .resizable(true)
                 .show(ui, |ui| self.inspector(ui));
@@ -678,6 +690,10 @@ impl eframe::App for ProducerApp {
         if let Some(settings) = &mut self.settings {
             if settings.show(&ctx, self.document.as_mut()) {
                 self.settings = None;
+            }
+        } else if let Some(publications) = &mut self.publications {
+            if publications.show(&ctx, self.document.as_ref()) {
+                self.publications = None;
             }
         } else {
             self.handle_clipboard(&ctx);

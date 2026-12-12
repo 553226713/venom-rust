@@ -11,3 +11,6 @@ pub mod producer;
 pub mod project_file;
 pub mod protocol;
 pub mod runner;
+
+#[cfg(test)]
+mod test_support;

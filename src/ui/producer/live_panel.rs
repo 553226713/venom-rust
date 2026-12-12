@@ -11,7 +11,7 @@ use eframe::egui;
 use venom::{
     playback::{PlaybackCommand, PlaybackState},
     producer::Document,
-    protocol::{CommandRequest, Request, Response, exchange},
+    protocol::{CommandRequest, NodeAssetState, Request, Response, exchange},
 };
 
 use super::{local_show::LocalShow, theme};
@@ -154,6 +154,42 @@ impl LivePanel {
                             .clicked()
                         {
                             command = Some(action);
+                        }
+                    }
+                    if let Some(node) = node
+                        && !node.assets.is_empty()
+                    {
+                        let ready = node
+                            .assets
+                            .iter()
+                            .filter(|asset| asset.state == NodeAssetState::Ready)
+                            .count();
+                        ui.label(venom::localization::message(
+                            "Assets ready: {ready} of {total}",
+                            &[("ready", &ready), ("total", &node.assets.len())],
+                        ));
+                        for asset in &node.assets {
+                            let (label, color) = match asset.state {
+                                NodeAssetState::Waiting => (tr("Waiting"), theme::WARNING),
+                                NodeAssetState::Ready => (tr("Ready"), theme::GOOD),
+                                NodeAssetState::Failed => (tr("Failed"), theme::ERROR),
+                            };
+                            ui.horizontal(|ui| {
+                                ui.colored_label(color, label);
+                                ui.label(theme::mono(
+                                    &asset.content_id[..asset.content_id.len().min(12)],
+                                ));
+                                if let Some(error) = &asset.error {
+                                    ui.label(error);
+                                }
+                            });
+                        }
+                        if let Some(digest) = &node.manifest_digest {
+                            ui.label(theme::mono(format!(
+                                "{} {}…",
+                                tr("Manifest"),
+                                &digest[..12]
+                            )));
                         }
                     }
                     ui.add_enabled_ui(armed && ready, |ui| {

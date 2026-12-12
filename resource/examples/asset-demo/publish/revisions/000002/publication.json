@@ -1,0 +1,11 @@
+{
+  "revision": 2,
+  "label": "正式演出版",
+  "created_at": 1797045532,
+  "project_id": "d1b4739a-4a19-453e-b722-cc3fa80b2ca8",
+  "manifest_digest": "0118b05433cf7e5da88ff9b4fdd74a8ca85402184fcac56795f3fff517ebb0e1",
+  "package_digest": "11830fd93d65398237c514a8a8828f4fe26dfd6e4a21049e21e544781ebb7b4d",
+  "asset_count": 3,
+  "package_size_bytes": 6763,
+  "media_size_bytes": 3145742
+}

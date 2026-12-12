@@ -6,7 +6,7 @@ use std::{
 use crate::{
     model::{AssetRef, scene_cues},
     playback::PlaybackSnapshot,
-    protocol::{ClusterSnapshot, NodeReport},
+    protocol::{ClusterSnapshot, NodeAssetState, NodeReport},
 };
 
 use super::{
@@ -43,6 +43,12 @@ impl ClusterState {
                 .as_ref()
                 .and_then(|old| old.show.timeline.program.clone());
         }
+        if same_revision && snapshot.show.asset_manifest.is_none() {
+            snapshot.show.asset_manifest = self
+                .snapshot
+                .as_ref()
+                .and_then(|old| old.show.asset_manifest.clone());
+        }
         if new_session {
             self.last_time = Duration::ZERO;
         }
@@ -71,16 +77,27 @@ impl ClusterState {
         let snapshot = self.snapshot.as_ref();
         let playback = self.playback();
         let asset_error = self.media.error();
+        let manifest = snapshot.and_then(|snapshot| snapshot.show.asset_manifest.as_ref());
+        let assets = manifest
+            .map(|manifest| self.media.statuses(manifest))
+            .unwrap_or_default();
+        let manifest_ready = assets
+            .iter()
+            .all(|status| status.state == NodeAssetState::Ready);
         NodeReport {
             id: id.into(),
             session: snapshot.map(|snapshot| snapshot.session),
             prepared_revision: snapshot
-                .filter(|_| self.media.missing().is_none() && asset_error.is_none())
+                .filter(|_| {
+                    self.media.missing().is_none() && asset_error.is_none() && manifest_ready
+                })
                 .map(|snapshot| snapshot.show.revision),
             applied_sequence: playback.map(|(sequence, _)| sequence),
             sampled_at: playback.map(|_| self.last_time),
             playback: playback.map(|(_, playback)| playback),
             asset_error,
+            manifest_digest: manifest.map(|manifest| manifest.digest.clone()),
+            assets,
             output_error: self.output_error.clone(),
             supports_program: true,
             program_revision: snapshot

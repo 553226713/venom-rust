@@ -17,6 +17,7 @@ use super::{
     layout_canvas::LayoutCanvas,
     scene_blend::{BlendImage, SceneBlend},
     scene_geometry::draw_pattern,
+    selection::{NodeRef, SelectionTarget},
     stage_action::StageAction,
     stage_placement::StagePlacement,
     stage_viewport::StageViewport,
@@ -51,6 +52,7 @@ pub struct StageView {
     placement: StagePlacement,
     shape_editor: super::shape_editor::ShapeEditor,
     shape_viewport: StageViewport,
+    stage_setup: Option<super::stage_setup::StageSetup>,
     editing_surfaces: bool,
     mask_screen: Option<String>,
 }
@@ -67,6 +69,7 @@ impl StageView {
         self.placement = StagePlacement::default();
         self.shape_editor = Default::default();
         self.shape_viewport = Default::default();
+        self.stage_setup = None;
         self.editing_surfaces = false;
         self.mask_screen = None;
         self.mask_preview = Default::default();
@@ -93,6 +96,56 @@ impl StageView {
 
     pub fn discard_routing(&mut self) {
         self.routing = Default::default();
+    }
+
+    pub fn routing(&self) -> &super::layout_routing::LayoutRouting {
+        &self.routing
+    }
+
+    pub fn set_output_target(&mut self, id: String, target: Option<crate::output_routing::Target>) {
+        self.routing.set_binding(id, target);
+    }
+
+    pub fn set_preview_output(&mut self, id: Option<String>) {
+        if self.preview_screen != id {
+            self.preview_screen = id;
+            self.preview_viewport = StageViewport::default();
+        }
+    }
+
+    pub fn set_selected_output(&mut self, id: Option<String>) {
+        self.screens.set_selected(id);
+    }
+
+    pub fn open_masks(&mut self, id: String) {
+        self.layout = true;
+        self.next_layout = None;
+        self.editing_surfaces = false;
+        self.mask_screen = Some(id);
+        self.shape_editor.suspend();
+        self.shape_viewport = StageViewport::default();
+        self.mask_preview = Default::default();
+    }
+
+    pub fn take_selection(&mut self) -> Option<SelectionTarget> {
+        if let Some(id) = self.screens.take_selection_event() {
+            return Some(id.map_or(SelectionTarget::Stage, SelectionTarget::Output));
+        }
+        self.shape_editor
+            .take_selection_event()
+            .map(SelectionTarget::Surface)
+    }
+
+    pub fn selected_surface_nodes(&self) -> Vec<NodeRef> {
+        self.shape_editor.selected_nodes()
+    }
+
+    pub fn selected_surface_id(&self) -> Option<&str> {
+        self.shape_editor.selected_id()
+    }
+
+    pub fn clear_surface_nodes(&mut self) {
+        self.shape_editor.clear_nodes();
     }
 
     pub fn begin_frame(&mut self) {
@@ -122,6 +175,12 @@ impl StageView {
         self.screens.edited(result, &mut self.routing);
     }
 
+    pub fn stage_edited(&mut self, result: std::io::Result<Option<String>>) {
+        if let Some(setup) = &mut self.stage_setup {
+            setup.edited(result);
+        }
+    }
+
     pub fn draw(
         &mut self,
         ui: &mut egui::Ui,
@@ -133,40 +192,67 @@ impl StageView {
     ) -> Option<StageAction> {
         let (audio, x11, editable) = device_ui;
         let frame = draft.as_ref().map_or(position.frame, |(_, frame)| *frame);
-        let project = document.project();
-        let stage = &project.stage;
-        if self
-            .preview_screen
-            .as_ref()
-            .is_some_and(|id| !stage.outputs.iter().any(|output| &output.id == id))
-        {
+        let preview_screen_missing = self.preview_screen.as_ref().is_some_and(|id| {
+            !document
+                .project()
+                .stage
+                .outputs
+                .iter()
+                .any(|output| &output.id == id)
+        });
+        let mask_screen_missing = self.mask_screen.as_ref().is_some_and(|id| {
+            !document
+                .project()
+                .stage
+                .outputs
+                .iter()
+                .any(|out| &out.id == id)
+        });
+        if preview_screen_missing {
             self.preview_screen = None;
         }
-        if self
-            .mask_screen
-            .as_ref()
-            .is_some_and(|id| !stage.outputs.iter().any(|out| &out.id == id))
-        {
+        if mask_screen_missing {
             self.mask_screen = None;
         }
+        let stage = &document.project().stage;
+        let stage_size = (stage.width, stage.height);
+        let mut stage_edit = None;
         ui.horizontal(|ui| {
             ui.set_min_height(27.0);
             ui.label(theme::title(tr("Stage")));
-            let mut layout = self.layout;
-            ui.selectable_value(&mut layout, false, tr("Preview"));
-            ui.selectable_value(&mut layout, true, tr("Layout"));
-            if layout != self.layout {
-                self.next_layout = Some(layout);
+            let preview = !self.layout && !self.editing_surfaces;
+            if ui.selectable_label(preview, tr("Preview")).clicked() {
+                self.next_layout = None;
+                self.layout = false;
+                self.editing_surfaces = false;
+                self.shape_editor.suspend();
+                self.mask_screen = None;
                 ui.ctx().request_repaint();
             }
-            if !self.layout
-                && ui
-                    .selectable_label(self.editing_surfaces, tr("Projection surfaces"))
-                    .clicked()
-            {
-                self.editing_surfaces = !self.editing_surfaces;
+            if ui.selectable_label(self.layout, tr("Layout")).clicked() {
+                self.next_layout = None;
+                self.layout = true;
+                self.editing_surfaces = false;
                 self.shape_editor.suspend();
-                self.shape_viewport = Default::default();
+                self.mask_screen = None;
+                ui.ctx().request_repaint();
+            }
+            if ui
+                .selectable_label(
+                    !self.layout && self.editing_surfaces,
+                    tr("Projection surfaces"),
+                )
+                .clicked()
+            {
+                self.next_layout = None;
+                self.layout = false;
+                if !self.editing_surfaces {
+                    self.shape_viewport = Default::default();
+                }
+                self.editing_surfaces = true;
+                self.shape_editor.suspend();
+                self.mask_screen = None;
+                ui.ctx().request_repaint();
             }
             if !self.layout && self.editing_surfaces {
                 self.shape_viewport.toolbar(ui);
@@ -176,13 +262,22 @@ impl StageView {
                 self.preview_viewport.toolbar(ui);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(theme::mono(format!(
-                    "{} × {} px",
-                    stage.width, stage.height
-                )))
-                .on_hover_text(tr(
-                    "Change the canvas size in Project → Settings → Stage canvas.",
-                ));
+                let stage_setup = &mut self.stage_setup;
+                let response = ui.button(theme::mono(format!(
+                    "{} ▾",
+                    venom::localization::message(
+                        "Stage canvas · {width} × {height} px",
+                        &[("width", &stage_size.0), ("height", &stage_size.1)],
+                    )
+                )));
+                egui::Popup::menu(&response)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        ui.set_min_width(300.0);
+                        stage_edit = stage_setup
+                            .get_or_insert_with(|| super::stage_setup::StageSetup::new(stage))
+                            .draw_editor(ui, stage);
+                    });
                 if !self.layout {
                     ui.label(theme::mono(format!(
                         "{} · {}",
@@ -198,6 +293,11 @@ impl StageView {
                 }
             });
         });
+        if let Some(edit) = stage_edit {
+            return Some(StageAction::ResizeStage(edit));
+        }
+        let project = document.project();
+        let stage = &project.stage;
         let shapes_editable = editable
             && draft.is_none()
             && position.state != venom::playback::PlaybackState::Playing;

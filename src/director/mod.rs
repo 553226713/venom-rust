@@ -15,4 +15,6 @@ pub use video_show::video_show;
 
 pub use image_show::image_show;
 pub use local_director::LocalDirector;
-pub use project_show::{prepare_local_show, project_show};
+pub use project_show::{
+    prepare_local_show, project_show, project_show_at_revision, project_show_from_project,
+};

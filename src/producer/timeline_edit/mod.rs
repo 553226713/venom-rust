@@ -114,7 +114,7 @@ fn validate_source_extension(
             || original.effects.media_end != MediaEnd::Fit)
         && let Some(asset) = video_asset(project, original)
     {
-        let duration = match asset.video_duration {
+        let duration = match asset.duration() {
             Some(duration) => duration,
             None => VideoProbe::open(&project_file::asset_path(path, asset))?.duration,
         };

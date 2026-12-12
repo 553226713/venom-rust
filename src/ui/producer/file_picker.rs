@@ -3,38 +3,39 @@ use venom::localization::tr;
 
 use super::picker_kind::PickerKind;
 
-pub fn pick_file(kind: &PickerKind, directory: &Path, frame: &eframe::Frame) -> Option<PathBuf> {
+pub fn pick_files(kind: &PickerKind, directory: &Path, frame: &eframe::Frame) -> Vec<PathBuf> {
     let dialog = rfd::FileDialog::new()
         .set_parent(frame)
         .set_directory(directory)
         .set_title(kind.title());
 
     match kind {
-        PickerKind::NewProject => {
-            let path = dialog
-                .add_filter(tr("Venom projects"), &["json"])
-                .set_file_name("Untitled.venom.json")
-                .save_file()?;
-            Some(project_filename(path))
-        }
+        PickerKind::NewProject => dialog
+            .pick_folder()
+            .and_then(project_in_folder)
+            .into_iter()
+            .collect(),
         PickerKind::OpenProject => dialog
             .add_filter(tr("Venom projects"), &["json"])
-            .pick_file(),
-        PickerKind::Import | PickerKind::Relink(_) => dialog
+            .pick_file()
+            .into_iter()
+            .collect(),
+        PickerKind::Import => dialog
             .add_filter(tr("Supported media"), &["mp4", "mov", "png", "jpg", "jpeg"])
-            .pick_file(),
+            .pick_files()
+            .unwrap_or_default(),
+        PickerKind::Relink(_) | PickerKind::Replace(_) => dialog
+            .add_filter(tr("Supported media"), &["mp4", "mov", "png", "jpg", "jpeg"])
+            .pick_file()
+            .into_iter()
+            .collect(),
     }
 }
 
-fn project_filename(path: PathBuf) -> PathBuf {
-    if path
-        .extension()
-        .is_some_and(|extension| extension == "json")
-    {
-        path
-    } else {
-        let mut filename = path.into_os_string();
-        filename.push(".venom.json");
-        filename.into()
+fn project_in_folder(folder: PathBuf) -> Option<PathBuf> {
+    let name = folder.file_name()?.to_str()?.trim();
+    if name.is_empty() {
+        return None;
     }
+    Some(folder.join(format!("{name}.venom.json")))
 }

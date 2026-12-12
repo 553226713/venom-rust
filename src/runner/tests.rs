@@ -25,6 +25,7 @@ fn runner(
 ) -> Runner<&Cell<Duration>> {
     let show = Show {
         revision: 1,
+        asset_manifest: None,
         timeline: Timeline {
             hidden: false,
             program: None,

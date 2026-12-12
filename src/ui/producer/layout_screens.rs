@@ -21,6 +21,7 @@ pub struct LayoutScreens {
     confirm_delete: Option<String>,
     listed_selection: Option<String>,
     error: Option<String>,
+    selection_event: Option<Option<String>>,
 }
 
 impl LayoutScreens {
@@ -33,7 +34,7 @@ impl LayoutScreens {
                     {
                         routing.set_binding(id.clone(), properties.target);
                     }
-                    self.selected = Some(id);
+                    self.select(Some(id));
                 }
                 self.close_dialog();
             }
@@ -43,6 +44,21 @@ impl LayoutScreens {
 
     pub fn modal_open(&self) -> bool {
         self.properties.is_some() || self.confirm_delete.is_some()
+    }
+
+    pub fn select(&mut self, id: Option<String>) {
+        self.selected = id.clone();
+        self.listed_selection = id.clone();
+        self.selection_event = Some(id);
+    }
+
+    pub fn set_selected(&mut self, id: Option<String>) {
+        self.selected = id.clone();
+        self.listed_selection = id;
+    }
+
+    pub fn take_selection_event(&mut self) -> Option<Option<String>> {
+        self.selection_event.take()
     }
 
     fn close_dialog(&mut self) {
@@ -62,12 +78,8 @@ impl LayoutScreens {
 
     pub fn open_properties(&mut self, screen: &StageOutput, routing: &LayoutRouting) {
         self.close_dialog();
-        self.selected = Some(screen.id.clone());
-        self.properties = Some(ScreenProperties {
-            target: routing.binding(&screen.id),
-            screen: screen.clone(),
-            creating: false,
-        });
+        let _ = routing;
+        self.select(Some(screen.id.clone()));
     }
 
     pub fn draw(
@@ -99,7 +111,7 @@ impl LayoutScreens {
                 .iter()
                 .find(|screen| Some(&screen.id) == self.selected.as_ref());
             if ui
-                .add_enabled(selected.is_some(), egui::Button::new(tr("Properties…")))
+                .add_enabled(selected.is_some(), egui::Button::new(tr("Inspect")))
                 .clicked()
                 && let Some(screen) = selected
             {
@@ -130,8 +142,7 @@ impl LayoutScreens {
                             let button = egui::Button::selectable(selected, name).truncate();
                             let row = ui.add_sized([ui.available_width() * 0.58, 28.0], button);
                             if row.clicked() {
-                                self.selected = Some(screen.id.clone());
-                                self.listed_selection = self.selected.clone();
+                                self.select(Some(screen.id.clone()));
                             }
                             if row.double_clicked() {
                                 self.open_properties(screen, routing);
@@ -222,7 +233,7 @@ impl LayoutScreens {
         routing: &LayoutRouting,
     ) -> Option<ScreenEdit> {
         let mut edit = None;
-        if ui.button(tr("Properties…")).clicked() {
+        if ui.button(tr("Inspect")).clicked() {
             self.open_properties(screen, routing);
             ui.close();
         }
@@ -231,7 +242,7 @@ impl LayoutScreens {
             ui.close();
         }
         if ui.button(tr("Edit output masks…")).clicked() {
-            self.selected = Some(screen.id.clone());
+            self.select(Some(screen.id.clone()));
             self.edit_masks = Some(screen.id.clone());
             ui.close();
         }

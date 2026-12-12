@@ -3,28 +3,41 @@ use std::{
     fs, io,
     num::NonZeroU64,
     path::Path,
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
 };
 
 use crate::{
-    asset_manager::cache_filename,
+    asset_manager::{cache_filename, copy_with_hash, sha256},
     media::VideoProbe,
-    model::{AssetRef, Cue, Program, Project, Show, Timeline},
+    model::{AssetManifest, AssetRef, Cue, ManifestAsset, Program, Project, Show, Timeline},
     project_file,
 };
 
 /// Builds a published, path-independent snapshot from a validated project.
 pub fn project_show(path: &Path) -> io::Result<(Show, Vec<String>)> {
-    build_project_show(project_file::load(path)?, path, None)
+    project_show_at_revision(path, 1)
+}
+
+pub fn project_show_at_revision(path: &Path, revision: u64) -> io::Result<(Show, Vec<String>)> {
+    build_project_show(project_file::load(path)?, path, revision, None)
+}
+
+pub fn project_show_from_project(
+    project: Project,
+    path: &Path,
+    revision: u64,
+) -> io::Result<(Show, Vec<String>)> {
+    build_project_show(project, path, revision, None)
 }
 
 pub fn prepare_local_show(project: Project, path: &Path, cache: &Path) -> io::Result<Show> {
-    build_project_show(project, path, Some(cache)).map(|(show, _)| show)
+    build_project_show(project, path, 1, Some(cache)).map(|(show, _)| show)
 }
 
 fn build_project_show(
     project: Project,
     path: &Path,
+    revision: u64,
     cache: Option<&Path>,
 ) -> io::Result<(Show, Vec<String>)> {
     project_file::validate(&project)?;
@@ -43,6 +56,7 @@ fn build_project_show(
     let mut assets = BTreeMap::new();
     let mut video_durations = BTreeMap::new();
     let mut files = BTreeSet::new();
+    let mut manifest_assets = Vec::new();
     for asset in project
         .assets
         .iter()
@@ -54,24 +68,36 @@ fn build_project_show(
             let probe = VideoProbe::open(&source)?;
             video_durations.insert(asset.id.clone(), probe.duration);
         }
-        let filename = match &asset.content {
-            AssetRef::Media { id } => cache_filename(id, "mp4"),
-            AssetRef::Image { id, format } => cache_filename(id, format.extension()),
-            AssetRef::TestPattern => None,
-        };
+        let filename = asset
+            .content
+            .content_id()
+            .zip(asset.content.extension())
+            .and_then(|(id, extension)| cache_filename(id, extension));
         if let Some(filename) = filename {
             if let Some(cache) = cache
                 && !files.contains(&filename)
             {
-                fs::copy(&source, cache.join(&filename))?;
+                prepare_cache_file(&source, cache, &filename, asset.content.content_id())?;
             }
             files.insert(filename);
         }
+        manifest_assets.push(ManifestAsset {
+            asset_id: asset.id.clone(),
+            name: asset.name.clone(),
+            content: asset.content.clone(),
+            size_bytes: asset
+                .size_bytes
+                .or_else(|| source.metadata().ok().map(|metadata| metadata.len())),
+            metadata: asset.metadata.clone(),
+        });
         assets.insert(asset.id.clone(), asset.content.clone());
     }
+    let show_id = project.id.clone();
+    let asset_manifest = AssetManifest::new(show_id, revision, manifest_assets);
     Ok((
         Show {
-            revision: 1,
+            revision,
+            asset_manifest: Some(asset_manifest),
             timeline: Timeline {
                 frame_rate: project.frame_rate,
                 cue: Cue {
@@ -91,4 +117,37 @@ fn build_project_show(
         },
         files.into_iter().collect(),
     ))
+}
+
+fn prepare_cache_file(
+    source: &Path,
+    cache: &Path,
+    filename: &str,
+    content_id: Option<&str>,
+) -> io::Result<()> {
+    let expected = content_id
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Expected file-backed media"))?;
+    fs::create_dir_all(cache)?;
+    let destination = cache.join(filename);
+    if destination.is_file() && sha256(&destination)? == expected {
+        return Ok(());
+    }
+    let temporary = cache.join(format!(".{filename}.{}.part", uuid::Uuid::new_v4()));
+    let result = (|| {
+        let id = copy_with_hash(source, &temporary, &AtomicBool::new(false), &mut |_, _| {})?;
+        if id != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Source changed while preparing the Runner cache",
+            ));
+        }
+        if destination.exists() {
+            fs::remove_file(&destination)?;
+        }
+        fs::rename(&temporary, &destination)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
 }

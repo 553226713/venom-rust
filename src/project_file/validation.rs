@@ -11,8 +11,9 @@ use crate::{
 pub fn validate(project: &Project) -> io::Result<()> {
     if project.format_version != Project::FORMAT_VERSION {
         return Err(invalid(format!(
-            "Unsupported project version {}",
-            project.format_version
+            "Unsupported project version {} (expected {})",
+            project.format_version,
+            Project::FORMAT_VERSION
         )));
     }
     if project.id.trim().is_empty() || project.name.trim().is_empty() {
@@ -48,6 +49,13 @@ pub fn validate(project: &Project) -> io::Result<()> {
     }
 
     let mut assets = HashSet::new();
+    let mut folders = HashSet::new();
+    for folder in &project.asset_folders {
+        add_id(&mut folders, &folder.id, "asset folder")?;
+        if folder.name.trim().is_empty() || folder.name.chars().any(char::is_control) {
+            return Err(invalid("Asset folders require a name"));
+        }
+    }
     for asset in &project.assets {
         add_id(&mut assets, &asset.id, "asset")?;
         if asset.name.trim().is_empty() || asset.source.as_os_str().is_empty() {
@@ -57,13 +65,45 @@ pub fn validate(project: &Project) -> io::Result<()> {
             )));
         }
         let valid_hash = match &asset.content {
-            AssetRef::Media { id } => cache_filename(id, "mp4").is_some(),
+            AssetRef::Media { id, format } => cache_filename(id, format.extension()).is_some(),
             AssetRef::Image { id, format } => cache_filename(id, format.extension()).is_some(),
             AssetRef::TestPattern => false,
         };
         if !valid_hash {
             return Err(invalid(format!(
                 "Asset {:?} requires a media SHA-256",
+                asset.id
+            )));
+        }
+        if asset
+            .folder_id
+            .as_deref()
+            .is_some_and(|id| !folders.contains(id))
+        {
+            return Err(invalid(format!(
+                "Asset {:?} refers to an unknown folder",
+                asset.id
+            )));
+        }
+        if asset
+            .tags
+            .iter()
+            .any(|tag| tag.trim().is_empty() || tag.chars().any(char::is_control) || tag.len() > 64)
+        {
+            return Err(invalid(format!(
+                "Asset {:?} contains an invalid tag",
+                asset.id
+            )));
+        }
+        if asset.managed
+            && (asset.source.is_absolute()
+                || asset
+                    .source
+                    .components()
+                    .any(|part| matches!(part, std::path::Component::ParentDir)))
+        {
+            return Err(invalid(format!(
+                "Managed asset {:?} requires a portable relative path",
                 asset.id
             )));
         }

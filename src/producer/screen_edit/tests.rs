@@ -5,10 +5,7 @@ use crate::{producer::Document, project_file};
 fn screen_edits_preserve_identity_and_restore_deleted_cue_targets() {
     let path =
         std::env::temp_dir().join(format!("venom-screen-{}.venom.json", uuid::Uuid::new_v4()));
-    let mut project: Project = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/dual-projection.venom.json"
-    ))
-    .unwrap();
+    let mut project: Project = serde_json::from_str(crate::test_support::DUAL_PROJECTION).unwrap();
     project.layers[0].cues[0].output_id = Some("left".into());
     project_file::create(&path, &project).unwrap();
     let mut document = Document::open(&path).unwrap();

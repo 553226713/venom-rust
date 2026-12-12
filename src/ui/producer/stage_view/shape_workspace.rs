@@ -53,7 +53,6 @@ impl StageView {
                             ui,
                             shapes,
                             extent,
-                            pixels,
                             |id| {
                                 document
                                     .project()

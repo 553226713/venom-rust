@@ -74,7 +74,10 @@ impl CueEdit {
         if original.group_id.is_some()
             && !matches!(
                 self.action,
-                CueAction::SetEffects(_) | CueAction::SetPlacement(_) | CueAction::SetSurface(_)
+                CueAction::SetEffects(_)
+                    | CueAction::SetPlacement(_)
+                    | CueAction::SetSurface(_)
+                    | CueAction::SetOutput(_)
             )
         {
             return Err(invalid(
@@ -97,6 +100,14 @@ impl CueEdit {
                     return Err(invalid("Projection surface no longer exists"));
                 }
                 edited.surface_id.clone_from(surface);
+            }
+            CueAction::SetOutput(ref output) => {
+                if let Some(id) = output
+                    && !project.stage.outputs.iter().any(|screen| screen.id == *id)
+                {
+                    return Err(invalid("Output no longer exists"));
+                }
+                edited.output_id.clone_from(output);
             }
             CueAction::SetEffects(effects) => edited.effects = effects,
             CueAction::SetPlacement(placement) => {

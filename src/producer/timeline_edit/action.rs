@@ -5,6 +5,7 @@ pub enum CueAction {
     Move(u64),
     SetEffects(CueEffects),
     SetSurface(Option<String>),
+    SetOutput(Option<String>),
     SetPlacement(Option<VisualPlacement>),
     MoveToTrack {
         track_id: String,

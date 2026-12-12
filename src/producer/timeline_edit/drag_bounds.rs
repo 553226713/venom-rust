@@ -32,7 +32,7 @@ impl CueDragBounds {
         };
 
         let media_end = video
-            .and_then(|asset| asset.video_duration)
+            .and_then(|asset| asset.duration())
             .filter(|_| cue.effects.media_end == MediaEnd::Fit)
             .map_or(u64::MAX, |duration| {
                 let frames =
@@ -42,19 +42,19 @@ impl CueDragBounds {
                     .max(end)
             });
         let source_in = video.map(|asset| {
-            let maximum = asset.video_duration.map_or(
-                u64::MAX - (cue.duration_frames.get() - 1),
-                |duration| {
-                    let frames = u64::try_from(project.frame_rate.covering_frames(duration))
-                        .unwrap_or(u64::MAX);
-                    let used = if cue.effects.media_end == MediaEnd::Fit {
-                        cue.duration_frames.get()
-                    } else {
-                        1
-                    };
-                    frames.saturating_sub(used)
-                },
-            );
+            let maximum =
+                asset
+                    .duration()
+                    .map_or(u64::MAX - (cue.duration_frames.get() - 1), |duration| {
+                        let frames = u64::try_from(project.frame_rate.covering_frames(duration))
+                            .unwrap_or(u64::MAX);
+                        let used = if cue.effects.media_end == MediaEnd::Fit {
+                            cue.duration_frames.get()
+                        } else {
+                            1
+                        };
+                        frames.saturating_sub(used)
+                    });
             0..=maximum.max(cue.source_in_frame)
         });
         Self {

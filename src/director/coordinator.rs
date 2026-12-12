@@ -4,7 +4,7 @@ use crate::{
     model::Show,
     playback::PlaybackCommand,
     protocol::{
-        ClusterSnapshot, CommandRequest, NodeReport, NodeStatus, Request, Response,
+        ClusterSnapshot, CommandRequest, NodeAssetState, NodeReport, NodeStatus, Request, Response,
         ScheduledTransport,
     },
 };
@@ -59,6 +59,15 @@ impl Director {
                 {
                     show.timeline.program = None;
                 }
+                if report.session == Some(self.session)
+                    && report.manifest_digest.as_deref()
+                        == show
+                            .asset_manifest
+                            .as_ref()
+                            .map(|manifest| manifest.digest.as_str())
+                {
+                    show.asset_manifest = None;
+                }
                 *node = Some((now, report));
                 Response::Snapshot(Box::new(ClusterSnapshot {
                     session: self.session,
@@ -97,6 +106,7 @@ impl Director {
                 && (self.show.timeline.program.is_none()
                     || (report.supports_program
                         && report.program_revision == Some(self.show.revision)))
+                && self.manifest_ready(report)
         });
         NodeStatus {
             id: id.into(),
@@ -106,8 +116,28 @@ impl Director {
             sampled_at: current.and_then(|report| report.sampled_at),
             playback: current.and_then(|report| report.playback),
             asset_error: current.and_then(|report| report.asset_error.clone()),
+            manifest_digest: current.and_then(|report| report.manifest_digest.clone()),
+            assets: current
+                .map(|report| report.assets.clone())
+                .unwrap_or_default(),
             output_error: current.and_then(|report| report.output_error.clone()),
         }
+    }
+
+    fn manifest_ready(&self, report: &NodeReport) -> bool {
+        let Some(manifest) = &self.show.asset_manifest else {
+            return true;
+        };
+        if report.manifest_digest.as_deref() != Some(manifest.digest.as_str()) {
+            return false;
+        }
+        manifest.assets.iter().all(|asset| {
+            asset.content.content_id().is_some_and(|content_id| {
+                report.assets.iter().any(|status| {
+                    status.content_id == content_id && status.state == NodeAssetState::Ready
+                })
+            })
+        })
     }
 
     fn schedule(&mut self, request: CommandRequest, now: Duration) -> Response {

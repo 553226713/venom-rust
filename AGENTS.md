@@ -6,6 +6,23 @@
 - 遵循 SOLID 等常用设计原则。落实依赖倒置原则，让高层业务逻辑和底层实现都依赖于抽象。落实里氏替换原则，确保同一 `trait` 的实现可以按契约互换，且调用方依赖的行为保持一致。
 - 根据实际问题选用常用设计模式，例如用策略模式封装可替换的算法，用适配器模式接入接口不同的组件。优先采用能清楚表达职责和依赖的简单实现。
 
+## 全局属性检查器（Inspector）
+
+右侧属性区是全系统统一的属性检查器。任何可选择对象都应通过同一个选择模型进入这里，而不是为屏幕、素材、投影面或分段另开属性弹窗。
+
+- 选择统一由 `src/ui/producer/selection/` 管理。`SelectionTarget` 描述对象类型和稳定 ID，`Selection` 保存主选择、多选、来源和投影面节点子选择。新增可选择对象时，先增加 `SelectionTarget` 变体和 `Selection::reconcile` 的存在性检查。
+- 视图组件可以保留交互所需的临时多选缓存（例如时间线拖选），但必须把最终选择同步到 `Selection`；Inspector 和其他面板只读取 `Selection`，不得各自维护一套属性选择状态。
+- 属性面板统一由 `src/ui/producer/inspector/` 管理。`InspectorPanel` 只负责头部、滚动区、分组和动作分发；每种对象实现一个 `PropertyEditor`，放在 `inspector/editors/` 下，并为每个主要类型保持独立文件。
+- 新对象接入步骤：增加 `SelectionTarget`；在对应视图选中时写入 `Selection`；实现 `PropertyEditor::summary` 和 `PropertyEditor::draw`；在 `InspectorPanel::default` 注册编辑器；把编辑结果包装成 `InspectorAction`，由 `ProducerApp` 统一应用。
+- 编辑器绘制阶段只读 `InspectorContext`，不得直接修改 `Document`。所有修改通过 `InspectorAction` / 具体 `CueEdit`、`TrackEdit`、`ScreenEdit`、`ShapeEdit` 等命令返回，保证撤销、校验和状态提示一致。
+- 面板布局固定为：顶部对象摘要、预览卡、可折叠属性分组、底部动作/状态。默认宽 320 px，最小 280 px；成对数值使用双列，枚举优先使用分段按钮，长列表才使用下拉。
+- 属性编辑入口不重复：屏幕、素材、分段、投影面的字段只放在 Inspector；删除确认、遮罩编辑、投影面节点编辑等复杂或破坏性操作可以保留独立工作区或确认弹窗。输出列表、当前帧片段等导航/状态信息不放入 Inspector。
+- 多选由 `Selection` 支持。同类型多选显示共同字段和批量操作；不同类型混合时至少显示数量与类型摘要，不假装显示第一个对象的属性。
+- 选择失效时通过 `Selection::reconcile` 回退：片段回退到轨道，屏幕/投影面回退到舞台，其他对象回退到项目。切换项目时重置选择。
+- 新字段优先复用 `inspector/field.rs`、`section.rs`、`preview.rs` 中的控件和样式；新增文案必须通过 `tr` / `message` 提供中英文，对象名称、路径、哈希和协议字段保持原值。
+- 预览数据由视图层提供，不在编辑器内临时解码：素材缩略图通过 `MediaLibrary::poster` 复用 poster 缓存并经 `InspectorContext.poster` 传入；屏幕裁切、投影面轮廓和轨道条使用轻量绘制。
+- 验收至少覆盖：同一对象从两个入口选中后属性一致；修改后撤销正确；多选摘要正确；面板隐藏再打开保留选择；删除对象后选择回退；280 px 宽度不裁切。
+
 ## 产品设计与验收
 
 - 新增用户可见的界面文案时使用共享本地化接口并提供简体中文与英文。动态文案通过命名参数传入值，项目名称、文件路径、节目数据与协议字段保持原值。英语原文作为词库键，新增语言可单独增加词库及字体。

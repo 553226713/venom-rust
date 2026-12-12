@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    fs,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
@@ -44,6 +45,7 @@ impl Posters {
         ctx: &egui::Context,
         asset: &ProjectAsset,
         path: &Path,
+        poster_path: Option<&Path>,
     ) -> Option<&TextureHandle> {
         if self
             .textures
@@ -61,15 +63,17 @@ impl Posters {
             let path = path.to_owned();
             let id = asset.id.clone();
             let content = asset.content.clone();
+            let poster_path = poster_path.map(Path::to_owned);
             if thread::Builder::new()
                 .name("media-poster".into())
                 .spawn(move || {
-                    let image = thumbnail(&path, &content).ok().map(|image| {
-                        ColorImage::from_rgba_unmultiplied(
-                            [image.width() as usize, image.height() as usize],
-                            image.as_raw(),
-                        )
-                    });
+                    let image =
+                        load_or_create(&path, &content, poster_path.as_deref()).map(|image| {
+                            ColorImage::from_rgba_unmultiplied(
+                                [image.width() as usize, image.height() as usize],
+                                image.as_raw(),
+                            )
+                        });
                     let _ = send.send((id, path, image));
                     ctx.request_repaint();
                 })
@@ -80,4 +84,30 @@ impl Posters {
         }
         None
     }
+}
+
+fn load_or_create(
+    media_path: &Path,
+    content: &venom::model::AssetRef,
+    poster_path: Option<&Path>,
+) -> Option<image::RgbaImage> {
+    if let Some(poster_path) = poster_path
+        && let Ok(image) = image::ImageReader::open(poster_path)
+            .and_then(|reader| reader.decode().map_err(std::io::Error::other))
+    {
+        return Some(image.into_rgba8());
+    }
+    let image = thumbnail(media_path, content).ok()?;
+    if let Some(poster_path) = poster_path
+        && let Some(parent) = poster_path.parent()
+        && fs::create_dir_all(parent).is_ok()
+    {
+        let temporary = poster_path.with_extension(format!("{}.tmp.png", uuid::Uuid::new_v4()));
+        if image.save(&temporary).is_ok() {
+            let _ = fs::rename(&temporary, poster_path);
+        } else {
+            let _ = fs::remove_file(&temporary);
+        }
+    }
+    Some(image)
 }

@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::{
-    asset_manager::sha256,
+    asset_manager::{ProjectAssetStore, sha256},
     model::{AssetRef, Project, ProjectAsset},
 };
 
@@ -33,6 +33,9 @@ pub fn relink_asset(
         .iter_mut()
         .find(|asset| asset.id == id)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("Unknown asset {id:?}")))?;
+    if asset.managed {
+        return ProjectAssetStore::new(project_path)?.restore(asset, source);
+    }
     let reference = source_reference(project_path, source)?;
     check_asset(asset, &parent(project_path).join(&reference))?;
     asset.source = reference;
@@ -64,7 +67,7 @@ pub(crate) fn check_asset(asset: &ProjectAsset, path: &Path) -> io::Result<()> {
             ));
         }
         let expected = match &asset.content {
-            AssetRef::Image { id, .. } | AssetRef::Media { id } => id,
+            AssetRef::Image { id, .. } | AssetRef::Media { id, .. } => id,
             AssetRef::TestPattern => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,

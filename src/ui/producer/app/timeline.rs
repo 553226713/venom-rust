@@ -6,6 +6,7 @@ use venom::{
 };
 
 use super::ProducerApp;
+use crate::selection::{SelectionOrigin, SelectionTarget};
 use crate::timeline_command::TimelineCommand;
 
 impl ProducerApp {
@@ -103,16 +104,7 @@ impl ProducerApp {
                 self.status = Some(document.edit_section(edit).map(|()| message.into()));
             }
             TimelineCommand::InspectSection(id) => {
-                if let Some(section) = document
-                    .project()
-                    .timeline_settings
-                    .sections
-                    .iter()
-                    .find(|section| section.id == id)
-                {
-                    self.sections.inspect(section);
-                    self.section_error = None;
-                }
+                self.select(SelectionTarget::Section(id), SelectionOrigin::Timeline);
             }
             TimelineCommand::AddTrack => {
                 document.add_track();
@@ -160,6 +152,13 @@ impl ProducerApp {
             TimelineCommand::RevealMedia(id) => {
                 self.ribbon.show_media = true;
                 self.media_library.reveal(id);
+                if let Some(id) = self
+                    .media_library
+                    .take_selection_event()
+                    .and_then(|ids| ids.into_iter().next())
+                {
+                    self.select(SelectionTarget::Asset(id), SelectionOrigin::MediaLibrary);
+                }
             }
             TimelineCommand::CopyCue(id) => self.copy_to_clipboard(ctx, &id, false),
             TimelineCommand::Paste(target) => self.request_paste(ctx, target),

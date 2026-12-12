@@ -20,7 +20,7 @@ pub use track_color::TrackColor;
 pub use track_settings::TrackSettings;
 pub use visual_placement::VisualPlacement;
 
-use crate::model::{CueDraft, FrameRate, SceneCue, TimelineSettings, scene_cues};
+use crate::model::{AssetFolder, CueDraft, FrameRate, SceneCue, TimelineSettings, scene_cues};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +30,8 @@ pub struct Project {
     pub name: String,
     pub frame_rate: FrameRate,
     pub assets: Vec<ProjectAsset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asset_folders: Vec<AssetFolder>,
     pub layers: Vec<ProjectLayer>,
     pub stage: Stage,
     #[serde(default, skip_serializing_if = "TimelineSettings::is_default")]
@@ -37,7 +39,7 @@ pub struct Project {
 }
 
 impl Project {
-    pub const FORMAT_VERSION: u32 = 1;
+    pub const FORMAT_VERSION: u32 = 3;
 
     pub fn cue(&self, id: &str) -> Option<&MediaCue> {
         let (layer, cue) = self.cue_position(id)?;
@@ -47,6 +49,24 @@ impl Project {
     pub fn asset_for(&self, cue: &MediaCue) -> Option<&ProjectAsset> {
         let id = cue.asset_id.as_ref()?;
         self.assets.iter().find(|asset| &asset.id == id)
+    }
+
+    pub fn asset(&self, id: &str) -> Option<&ProjectAsset> {
+        self.assets.iter().find(|asset| asset.id == id)
+    }
+
+    pub fn asset_folder(&self, id: &str) -> Option<&AssetFolder> {
+        self.asset_folders.iter().find(|folder| folder.id == id)
+    }
+
+    /// Returns every cue that currently references an asset.
+    pub fn asset_usage(&self, id: &str) -> Vec<&str> {
+        self.layers
+            .iter()
+            .flat_map(|layer| layer.cues.iter())
+            .filter(|cue| cue.asset_id.as_deref() == Some(id))
+            .map(|cue| cue.id.as_str())
+            .collect()
     }
 
     pub fn scene_at<'a, 'd>(
@@ -61,7 +81,7 @@ impl Project {
             frame,
             drafts,
             (self.frame_rate, |cue: &MediaCue| {
-                self.asset_for(cue)?.video_duration
+                self.asset_for(cue)?.duration()
             }),
         )
     }

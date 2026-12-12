@@ -17,6 +17,14 @@ impl FrameRate {
         }
     }
 
+    pub const fn numerator(self) -> NonZeroU32 {
+        self.numerator
+    }
+
+    pub const fn denominator(self) -> NonZeroU32 {
+        self.denominator
+    }
+
     pub(crate) fn elapsed_frames(self, elapsed: Duration) -> u128 {
         let nanos_per_second = 1_000_000_000u128;
         elapsed.as_nanos() * u128::from(self.numerator.get())

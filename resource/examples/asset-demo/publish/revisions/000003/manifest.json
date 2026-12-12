@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "show_id": "d1b4739a-4a19-453e-b722-cc3fa80b2ca8",
+  "show_revision": 3,
+  "digest": "17ca123e8fab32953aa04edebfa92827e8a2362c695fb6d0f95233f1b261556f",
+  "assets": [
+    {
+      "asset_id": "102fbf14-b600-40cb-bdb3-84cb0d920bda",
+      "name": "motion.mp4",
+      "content": {
+        "Media": {
+          "id": "2134f4517d57c019396b04506a998b57f13ed76a904653bc22d10fc4078de057",
+          "format": "mp4"
+        }
+      },
+      "size_bytes": 3136320,
+      "metadata": {
+        "width": 1280,
+        "height": 720,
+        "duration": {
+          "secs": 8,
+          "nanos": 0
+        },
+        "frame_rate": {
+          "numerator": 30,
+          "denominator": 1
+        },
+        "video_codec": "h264",
+        "pixel_format": "yuv420p"
+      }
+    },
+    {
+      "asset_id": "aab038c0-a7c5-4645-9dcc-b85914212163",
+      "name": "blue-grid.png",
+      "content": {
+        "Image": {
+          "id": "2a225fe9382ca38951e89d790fb8b62fc33f1ce5911c9f9e867f157b30542232",
+          "format": "Png"
+        }
+      },
+      "size_bytes": 4709,
+      "metadata": {
+        "width": 1280,
+        "height": 720
+      }
+    },
+    {
+      "asset_id": "d5dd67b5-4fa2-481e-8f48-a30cb3e26031",
+      "name": "warm-grid.png",
+      "content": {
+        "Image": {
+          "id": "4451c1f120ed1a9adbf5565e874e768635ba98cb9bfba69a0a1edf03e527ae22",
+          "format": "Png"
+        }
+      },
+      "size_bytes": 4713,
+      "metadata": {
+        "width": 1280,
+        "height": 720
+      }
+    }
+  ]
+}

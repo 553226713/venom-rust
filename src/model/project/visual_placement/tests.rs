@@ -8,10 +8,7 @@ use crate::{
 #[test]
 fn track_and_cue_placements_survive_save_and_are_evaluated_during_a_blend() {
     let path = std::env::temp_dir().join(format!("venom-placement-{}.json", uuid::Uuid::new_v4()));
-    let mut project: Project = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/dual-projection.venom.json"
-    ))
-    .unwrap();
+    let mut project: Project = serde_json::from_str(crate::test_support::DUAL_PROJECTION).unwrap();
     project.layers[0].cues[1].effects.crossfade_frames = 10;
     project_file::create(&path, &project).unwrap();
     let mut document = Document::open(&path).unwrap();

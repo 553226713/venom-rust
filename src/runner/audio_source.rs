@@ -63,7 +63,10 @@ mod tests {
 
     #[test]
     fn programme_mixes_source_offsets_and_leaves_gaps_silent() {
-        let asset = AssetRef::Media { id: "a".repeat(64) };
+        let asset = AssetRef::Media {
+            id: "a".repeat(64),
+            format: Default::default(),
+        };
         let clip = |id: &str, source_in_frame| MediaCue {
             id: id.into(),
             start_frame: 1,
@@ -113,7 +116,10 @@ mod tests {
     fn fades_crossfades_and_source_end_have_the_same_audio_positions_as_the_scene() {
         use crate::model::{CueEffects, MediaEnd};
 
-        let asset = AssetRef::Media { id: "b".repeat(64) };
+        let asset = AssetRef::Media {
+            id: "b".repeat(64),
+            format: Default::default(),
+        };
         let clip = |id: &str, start_frame, source_in_frame, effects| MediaCue {
             id: id.into(),
             start_frame,

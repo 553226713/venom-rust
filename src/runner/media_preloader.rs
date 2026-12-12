@@ -68,7 +68,7 @@ impl MediaPreloader {
 
 fn preload(cache: &Path, asset: &AssetRef, rate: Option<NonZeroU32>) -> io::Result<PreparedMedia> {
     let (id, extension) = match asset {
-        AssetRef::Media { id } => (id, "mp4"),
+        AssetRef::Media { id, format } => (id, format.extension()),
         AssetRef::Image { id, format } => (id, format.extension()),
         AssetRef::TestPattern => {
             return Err(io::Error::new(

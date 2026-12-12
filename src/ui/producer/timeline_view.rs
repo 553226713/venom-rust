@@ -11,9 +11,9 @@ use venom::producer::{CueBatch, CueDraft, CueDragBounds, TrackEdit};
 
 use super::{
     batch_drag::BatchDrag, clipboard_target::ClipboardTarget, cue_drag::CueDrag,
-    cue_marquee::CueMarquee, cut_drag::CutDrag, media_drop_zone::media_drop, theme,
-    timeline_annotations::TimelineAnnotations, timeline_command::TimelineCommand,
-    timeline_interaction::TimelineInteraction, timeline_menus,
+    cue_marquee::CueMarquee, cut_drag::CutDrag, media_drop_zone::media_drop,
+    selection::SelectionTarget, theme, timeline_annotations::TimelineAnnotations,
+    timeline_command::TimelineCommand, timeline_interaction::TimelineInteraction, timeline_menus,
     timeline_navigation::TimelineNavigation, timeline_selection::TimelineSelection,
     timeline_snap::TimelineSnap, timeline_tool::TimelineTool, timeline_window::TimelineWindow,
     track_header::TrackHeader, track_rename::TrackRename, track_rows::TrackRows,
@@ -89,6 +89,10 @@ impl TimelineView {
         self.drag = None;
         self.batch_drag = None;
         self.cut_drag = None;
+    }
+
+    pub fn focus_track(&mut self, id: Option<String>) {
+        self.active_track = id;
     }
 
     pub fn draft<'a>(&'a self, project: &'a Project) -> Option<(Vec<CueDraft<'a>>, u64)> {
@@ -397,6 +401,9 @@ impl TimelineView {
                     );
                     if command.is_some() {
                         interaction.command = command;
+                    }
+                    if track_response.clicked() && !track_response.dragged() {
+                        interaction.selection = Some(SelectionTarget::Track(layer.id.clone()));
                     }
                     if track_response.drag_started() {
                         self.reorder = Some(layer.id.clone());

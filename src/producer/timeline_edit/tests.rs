@@ -1,23 +1,27 @@
 use std::path::Path;
 
 use crate::{
-    model::{AssetRef, Project, ProjectAsset},
+    model::{AssetRef, Project, ProjectAsset, VideoFormat},
     project_file,
 };
 
 use super::{CueAction, CueDragBounds, CueEdit, TimelineHistory, TimelineState, apply};
 
 fn project() -> Project {
-    let mut project: Project = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/dual-projection.venom.json"
-    ))
-    .unwrap();
+    let mut project: Project = serde_json::from_str(crate::test_support::DUAL_PROJECTION).unwrap();
     project.assets.push(ProjectAsset {
-        video_duration: None,
         id: "video".into(),
         name: "Video".into(),
         source: "offline.mp4".into(),
-        content: AssetRef::Media { id: "0".repeat(64) },
+        content: AssetRef::Media {
+            id: "0".repeat(64),
+            format: VideoFormat::Mp4,
+        },
+        managed: false,
+        size_bytes: None,
+        metadata: Default::default(),
+        folder_id: None,
+        tags: Default::default(),
     });
     let first = &mut project.layers[0].cues[0];
     first.asset_id = Some("video".into());
@@ -78,6 +82,28 @@ fn rejected_edits_leave_the_project_intact() {
         )
         .is_err()
     );
+    assert_eq!(project, original);
+}
+
+#[test]
+fn cue_output_binding_is_validated_and_applied() {
+    let mut project = project();
+    let edit = CueEdit {
+        cue_id: "first".into(),
+        action: CueAction::SetOutput(Some("left".into())),
+    };
+    assert!(apply(&mut project, Path::new("test.json"), &edit).unwrap());
+    assert_eq!(
+        project.cue("first").unwrap().output_id.as_deref(),
+        Some("left")
+    );
+
+    let original = project.clone();
+    let missing = CueEdit {
+        cue_id: "first".into(),
+        action: CueAction::SetOutput(Some("missing".into())),
+    };
+    assert!(apply(&mut project, Path::new("test.json"), &missing).is_err());
     assert_eq!(project, original);
 }
 
@@ -188,10 +214,7 @@ fn track_lock_visibility_and_order_round_trip_with_undo() {
     let dir = std::env::temp_dir().join(format!("venom-tracks-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("tracks.venom.json");
-    let mut original: Project = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/dual-projection.venom.json"
-    ))
-    .unwrap();
+    let mut original: Project = serde_json::from_str(crate::test_support::DUAL_PROJECTION).unwrap();
     let mut front = original.layers[0].clone();
     front.id = "front".into();
     front.cues.clear();
@@ -438,7 +461,7 @@ fn ripple_in_preserves_timeline_start_and_ripple_out_keeps_downstream_gaps() {
 fn ripple_respects_group_and_source_bounds_before_mutating_any_cue() {
     use super::{CueCut, CutAction};
     let mut project = project();
-    project.assets.last_mut().unwrap().video_duration = Some(std::time::Duration::from_secs(4));
+    project.assets.last_mut().unwrap().metadata.duration = Some(std::time::Duration::from_secs(4));
     let edit = CueCut {
         cue_id: "first".into(),
         action: CutAction::RippleOut,

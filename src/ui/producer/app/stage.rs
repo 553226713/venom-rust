@@ -7,7 +7,11 @@ use venom::{
 };
 
 use super::ProducerApp;
-use crate::{output_routing::display, stage_action::StageAction};
+use crate::{
+    output_routing::display,
+    selection::{SelectionOrigin, SelectionTarget},
+    stage_action::StageAction,
+};
 
 impl ProducerApp {
     pub(super) fn draw_stage(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
@@ -30,9 +34,13 @@ impl ProducerApp {
                 self.job.is_none(),
             ),
         );
+        let selection_target = self.stage.take_selection();
         match action {
             Some(StageAction::Screen(edit)) => {
                 self.stage.screen_edited(document.edit_screen(edit));
+            }
+            Some(StageAction::ResizeStage(edit)) => {
+                self.stage.stage_edited(document.edit_screen(edit));
             }
             Some(StageAction::Shape(edit)) => {
                 self.status = Some(
@@ -60,7 +68,14 @@ impl ProducerApp {
                     self.preview_command(PlaybackCommand::Seek(frame));
                 }
             }
-            Some(StageAction::Select(id)) => self.timeline_view.select(id),
+            Some(StageAction::Select(id)) => {
+                if let Some(id) = id {
+                    self.select(SelectionTarget::Cue(id), SelectionOrigin::Stage);
+                } else {
+                    self.timeline_view.select(None);
+                    self.selection.select_project(SelectionOrigin::Stage);
+                }
+            }
             Some(StageAction::Place(id, placement)) => {
                 let edit = CueEdit {
                     cue_id: id,
@@ -75,7 +90,27 @@ impl ProducerApp {
             Some(StageAction::DropMedia(asset, placement, surface)) => {
                 self.place_on_stage(ui.ctx(), asset, placement, surface)
             }
-            None => return,
+            None => {}
+        }
+        if let Some(target) = selection_target {
+            let origin = match target {
+                SelectionTarget::Output(_) => SelectionOrigin::Layout,
+                SelectionTarget::Surface(_) => SelectionOrigin::Surfaces,
+                _ => SelectionOrigin::Stage,
+            };
+            self.select(target, origin);
+        }
+        if !matches!(self.selection.primary(), Some(SelectionTarget::Surface(_)))
+            && !self.stage.selected_surface_nodes().is_empty()
+            && let Some(id) = self.stage.selected_surface_id().map(str::to_owned)
+        {
+            self.select(SelectionTarget::Surface(id), SelectionOrigin::Surfaces);
+        }
+        if let Some(SelectionTarget::Surface(id)) = self.selection.primary()
+            && self.stage.selected_surface_id() == Some(id.as_str())
+        {
+            let nodes = self.stage.selected_surface_nodes();
+            self.selection.set_nodes(nodes);
         }
         ui.ctx().request_repaint();
     }

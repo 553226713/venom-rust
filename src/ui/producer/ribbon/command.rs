@@ -8,6 +8,7 @@ pub enum RibbonCommand {
     New,
     Open,
     Save,
+    Publish,
     Validate,
     Import,
     First,
@@ -40,6 +41,7 @@ impl RibbonCommand {
             Self::New => tr("New"),
             Self::Open => tr("Open"),
             Self::Save => tr("Save"),
+            Self::Publish => tr("Publish"),
             Self::Validate => tr("Validate"),
             Self::Import => tr("Import"),
             Self::First => tr("First"),
@@ -72,6 +74,7 @@ impl RibbonCommand {
             Self::New => tr("Create a new project"),
             Self::Open => tr("Open an existing project"),
             Self::Save => tr("Save the current project"),
+            Self::Publish => tr("Open the publication center"),
             Self::Validate => tr("Check the project and linked media"),
             Self::Import => tr("Import video or images into the media library"),
             Self::First => tr("Move the playhead to the first frame"),
@@ -85,7 +88,7 @@ impl RibbonCommand {
             Self::Redo => tr("Redo the last undone edit"),
             Self::Play => tr("Play the stage preview from the playhead"),
             Self::Go => tr("Start preview or advance past a waiting or looping section"),
-            Self::Sections => tr("Edit the programme sections and jump between them"),
+            Self::Sections => tr("Select the next programme section"),
             Self::LivePlayback => tr("Publish to a local Runner and open live playback controls"),
             Self::Pause => tr("Pause the stage preview"),
             Self::Stop => tr("Stop the stage preview and return to the first frame"),
@@ -166,6 +169,11 @@ impl RibbonCommand {
                 ]);
                 path(&[(5., 1.), (5., 6.), (12., 6.), (12., 1.)]);
                 path(&[(6., 17.), (6., 11.), (13., 11.), (13., 17.)]);
+            }
+            Self::Publish => {
+                path(&[(9., 16.), (9., 4.)]);
+                path(&[(4., 9.), (9., 4.), (14., 9.)]);
+                path(&[(3., 18.), (15., 18.)]);
             }
             Self::Validate => {
                 path(&[

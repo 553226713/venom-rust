@@ -6,14 +6,28 @@ use std::{
 use super::{check_assets, create, load, relink_asset, save, validate};
 use crate::{
     asset_manager::sha256,
-    model::{AssetRef, Project, ProjectAsset},
+    model::{AssetRef, Project, ProjectAsset, VideoFormat},
 };
 
 fn sample() -> Project {
-    serde_json::from_str(include_str!(
-        "../../tests/fixtures/dual-projection.venom.json"
-    ))
-    .unwrap()
+    serde_json::from_str(crate::test_support::DUAL_PROJECTION).unwrap()
+}
+
+fn managed_asset() -> ProjectAsset {
+    ProjectAsset {
+        id: "managed".into(),
+        name: "Managed".into(),
+        source: "show.assets/objects/aa/content.png".into(),
+        content: AssetRef::Image {
+            id: "aa".repeat(32),
+            format: crate::model::ImageFormat::Png,
+        },
+        managed: true,
+        size_bytes: Some(4),
+        metadata: Default::default(),
+        folder_id: None,
+        tags: Default::default(),
+    }
 }
 
 #[test]
@@ -57,7 +71,8 @@ fn save_reopens_and_invalid_edits_leave_the_existing_file_intact() {
 
     project.stage.outputs[1].x += 1;
     assert!(save(&path, &project).is_err());
-    assert_eq!(load(&path).unwrap(), sample());
+    let expected = sample();
+    assert_eq!(load(&path).unwrap(), expected);
 
     project.stage.outputs[1].x -= 1;
     project.name = "Saved name".into();
@@ -74,13 +89,18 @@ fn relink_preserves_identity_and_requires_exact_content() {
     fs::write(&source, b"original file").unwrap();
     let mut project = sample();
     project.assets.push(ProjectAsset {
-        video_duration: None,
         id: "intro".into(),
         name: "Intro".into(),
         source: "source.mp4".into(),
         content: AssetRef::Media {
             id: sha256(&source).unwrap(),
+            format: VideoFormat::Mp4,
         },
+        managed: false,
+        size_bytes: None,
+        metadata: Default::default(),
+        folder_id: None,
+        tags: Default::default(),
     });
     project.layers[0].cues[0].asset_id = Some("intro".into());
     create(&path, &project).unwrap();
@@ -108,12 +128,55 @@ fn relink_preserves_identity_and_requires_exact_content() {
 fn rejects_a_future_version_before_parsing_its_body() {
     let directory = TestDirectory::new();
     let path = directory.path().join("future.venom.json");
-    fs::write(&path, r#"{"format_version":2,"new_field":[1]}"#).unwrap();
+    fs::write(&path, r#"{"format_version":4,"new_field":[1]}"#).unwrap();
     assert!(
         load(&path)
             .unwrap_err()
             .to_string()
-            .contains("Unsupported project version 2")
+            .contains("Unsupported project version 4")
+    );
+}
+
+#[test]
+fn asset_catalog_rejects_non_portable_paths_unknown_folders_and_invalid_tags() {
+    let mut project = sample();
+    project.assets.push(managed_asset());
+    validate(&project).unwrap();
+
+    let mut portable = project.clone();
+    portable.assets[0].source = "/absolute/content.png".into();
+    assert!(
+        validate(&portable)
+            .unwrap_err()
+            .to_string()
+            .contains("portable relative path")
+    );
+
+    let mut parent = project.clone();
+    parent.assets[0].source = "../content.png".into();
+    assert!(
+        validate(&parent)
+            .unwrap_err()
+            .to_string()
+            .contains("portable relative path")
+    );
+
+    let mut folder = project.clone();
+    folder.assets[0].folder_id = Some("missing".into());
+    assert!(
+        validate(&folder)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown folder")
+    );
+
+    let mut tags = project;
+    tags.assets[0].tags.insert("line\nbreak".into());
+    assert!(
+        validate(&tags)
+            .unwrap_err()
+            .to_string()
+            .contains("invalid tag")
     );
 }
 

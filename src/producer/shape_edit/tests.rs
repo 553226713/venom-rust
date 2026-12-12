@@ -27,10 +27,7 @@ fn rectangle(id: &str) -> ProjectionShape {
 fn surfaces_masks_and_cue_bindings_survive_history_and_save() {
     let path =
         std::env::temp_dir().join(format!("venom-shape-{}.venom.json", uuid::Uuid::new_v4()));
-    let project: Project = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/dual-projection.venom.json"
-    ))
-    .unwrap();
+    let project: Project = serde_json::from_str(crate::test_support::DUAL_PROJECTION).unwrap();
     let cue = project.layers[0].cues[0].id.clone();
     project_file::create(&path, &project).unwrap();
     let mut doc = Document::open(&path).unwrap();

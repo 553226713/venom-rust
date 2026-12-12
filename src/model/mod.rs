@@ -1,5 +1,6 @@
 //! Show data shared by editing, scheduling, and playback.
 
+mod asset;
 mod asset_ref;
 mod cue;
 mod cue_draft;
@@ -19,7 +20,9 @@ mod show_section;
 mod timeline;
 mod timeline_marker;
 mod timeline_settings;
+mod video_format;
 
+pub use asset::{AssetFolder, AssetManifest, AssetMetadata, ManifestAsset};
 pub use asset_ref::AssetRef;
 pub use cue::Cue;
 pub use cue_draft::CueDraft;
@@ -40,3 +43,4 @@ pub use show_section::ShowSection;
 pub use timeline::Timeline;
 pub use timeline_marker::TimelineMarker;
 pub use timeline_settings::TimelineSettings;
+pub use video_format::VideoFormat;

@@ -133,7 +133,7 @@ fn ensure_ungrouped(cues: &[MediaCue]) -> io::Result<()> {
 fn maximum_duration(project: &Project, cue: &MediaCue) -> u64 {
     let capacity = (u64::MAX - cue.source_in_frame).saturating_add(1);
     if cue.effects.media_end == MediaEnd::Fit
-        && let Some(duration) = video_asset(project, cue).and_then(|asset| asset.video_duration)
+        && let Some(duration) = video_asset(project, cue).and_then(|asset| asset.duration())
     {
         return u64::try_from(project.frame_rate.covering_frames(duration))
             .unwrap_or(u64::MAX)

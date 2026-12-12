@@ -1,6 +1,7 @@
 use std::{error::Error, io, net::SocketAddr, path::Path};
 
 use venom::{
+    asset_manager::AssetPublisher,
     director::{image_show, project_show, serve, video_show},
     model::Show,
     playback::PlaybackCommand,
@@ -16,9 +17,34 @@ fn main() -> Result<(), Box<dyn Error>> {
         "init-project" => return project_commands::init(args.collect()),
         "validate-project" => return project_commands::validate(args.collect()),
         "relink-asset" => return project_commands::relink(args.collect()),
+        "import-assets" => return project_commands::import_assets(args.collect()),
+        "collect-assets" => return project_commands::collect_assets(args.collect()),
+        "verify-assets" => return project_commands::verify_assets(args.collect()),
+        "clean-assets" => return project_commands::clean_assets(args.collect()),
+        "publish-project" => return project_commands::publish(args.collect()),
+        "publications" => return project_commands::publications(args.collect()),
+        "activate-revision" => return project_commands::activate(args.collect()),
+        "label-revision" => return project_commands::label(args.collect()),
+        "prune-publications" => return project_commands::prune_publications(args.collect()),
         "serve-project" => {
             let path = args.next().ok_or("Missing project path")?;
             Some(project_show(Path::new(&path))?)
+        }
+        "serve-published" => {
+            let path = args.next().ok_or("Missing project path")?;
+            let publisher = AssetPublisher::new(Path::new(&path))?;
+            let current = publisher
+                .current()?
+                .ok_or("No published revision exists for this project")?;
+            eprintln!("Serving published revision {}", current.revision);
+            Some((publisher.load_show(current.revision)?, Vec::new()))
+        }
+        "serve-revision" => {
+            let path = args.next().ok_or("Missing project path")?;
+            let revision = args.next().ok_or("Missing revision")?.parse()?;
+            let publisher = AssetPublisher::new(Path::new(&path))?;
+            eprintln!("Serving published revision {revision}");
+            Some((publisher.load_show(revision)?, Vec::new()))
         }
         "serve-video" => {
             let path = args.next().ok_or("Missing MP4 path")?;
@@ -37,7 +63,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => None,
     };
     let command = match operation.as_str() {
-        "serve" | "serve-video" | "serve-image" | "serve-project" | "status" => None,
+        "serve" | "serve-video" | "serve-image" | "serve-project" | "serve-published"
+        | "serve-revision" | "status" => None,
         "go" => Some(PlaybackCommand::Go),
         "jump-section" => Some(PlaybackCommand::JumpSection(
             args.next().ok_or("Missing section start frame")?.parse()?,
@@ -55,7 +82,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("venom-director init-project FILE [MP4 | IMAGE SECONDS]");
             println!("venom-director validate-project FILE");
             println!("venom-director relink-asset FILE ASSET_ID PATH");
+            println!("venom-director import-assets FILE SOURCE...");
+            println!("venom-director collect-assets FILE");
+            println!("venom-director verify-assets FILE");
+            println!("venom-director clean-assets FILE");
+            println!("venom-director publish-project FILE");
+            println!("venom-director publications FILE");
+            println!("venom-director activate-revision FILE REVISION");
+            println!("venom-director label-revision FILE REVISION LABEL");
+            println!("venom-director prune-publications FILE KEEP");
             println!("venom-director serve-project FILE [ADDRESS] [RUNNER_ID ...]");
+            println!("venom-director serve-published FILE [ADDRESS] [RUNNER_ID ...]");
+            println!("venom-director serve-revision FILE REVISION [ADDRESS] [RUNNER_ID ...]");
             println!("venom-director status|play|pause|stop|go [ADDRESS]");
             println!("venom-director seek|jump-section FRAME [ADDRESS]");
             return Ok(());
@@ -71,6 +109,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         let show = if let Some((show, filenames)) = media {
             for filename in filenames {
                 eprintln!("Runner cache filename: {filename}");
+            }
+            if let Some(manifest) = &show.asset_manifest {
+                eprintln!("Asset manifest: {}", manifest.digest);
             }
             show
         } else {

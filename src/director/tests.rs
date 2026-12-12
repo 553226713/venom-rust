@@ -23,6 +23,8 @@ fn report(node: &str, session: u64, revision: u64) -> Request {
         sampled_at: None,
         playback: None,
         asset_error: None,
+        manifest_digest: None,
+        assets: Vec::new(),
         output_error: None,
     })
 }
@@ -34,6 +36,67 @@ fn command(sequence: u64, command: PlaybackCommand) -> Request {
         sequence,
         command,
     })
+}
+
+#[test]
+fn play_requires_every_manifest_asset_to_be_ready() {
+    use crate::{
+        model::{AssetManifest, AssetRef, ImageFormat, ManifestAsset},
+        protocol::{NodeAssetState, NodeAssetStatus},
+    };
+
+    let content_id = "a".repeat(64);
+    let manifest = AssetManifest::new(
+        "show".into(),
+        1,
+        vec![ManifestAsset {
+            asset_id: "image".into(),
+            name: "Image".into(),
+            content: AssetRef::Image {
+                id: content_id.clone(),
+                format: ImageFormat::Png,
+            },
+            size_bytes: Some(1),
+            metadata: Default::default(),
+        }],
+    );
+    let mut show = Show::test_pattern();
+    show.asset_manifest = Some(manifest.clone());
+    let mut director = Director::new(7, show, vec!["a".into()]);
+
+    director.handle(report("a", 7, 1), Duration::ZERO);
+    let Request::Poll(mut node) = report("a", 7, 1) else {
+        unreachable!()
+    };
+    node.manifest_digest = Some(manifest.digest.clone());
+    node.assets = vec![NodeAssetStatus {
+        content_id: content_id.clone(),
+        state: NodeAssetState::Waiting,
+        error: None,
+    }];
+    let Response::Snapshot(snapshot) = director.handle(Request::Poll(node), Duration::ZERO) else {
+        panic!("expected manifest acknowledgement snapshot");
+    };
+    assert!(snapshot.show.asset_manifest.is_none());
+    assert!(matches!(
+        director.handle(command(1, PlaybackCommand::Play), Duration::ZERO),
+        Response::Rejected(_)
+    ));
+
+    let Request::Poll(mut node) = report("a", 7, 1) else {
+        unreachable!()
+    };
+    node.manifest_digest = Some(manifest.digest.clone());
+    node.assets = vec![NodeAssetStatus {
+        content_id,
+        state: NodeAssetState::Ready,
+        error: None,
+    }];
+    director.handle(Request::Poll(node), Duration::ZERO);
+    assert!(matches!(
+        director.handle(command(1, PlaybackCommand::Play), Duration::ZERO),
+        Response::Scheduled { .. }
+    ));
 }
 
 #[test]

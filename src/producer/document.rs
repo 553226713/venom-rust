@@ -1,13 +1,13 @@
 use std::{
-    collections::HashSet,
+    collections::BTreeMap,
     io,
     num::NonZeroU32,
     path::{Path, PathBuf},
 };
 
 use crate::{
-    media::VideoProbe,
-    model::{AssetRef, FrameRange, FrameRate, Project, Stage, TimelineMarker},
+    asset_manager::AssetStatus,
+    model::{FrameRange, FrameRate, Project, Stage, TimelineMarker},
     project_file,
 };
 
@@ -17,13 +17,15 @@ use super::{
     timeline_edit::{self, TimelineHistory, TimelineState},
 };
 
+mod assets;
+
 #[derive(Clone)]
 pub struct Document {
     path: PathBuf,
     project: Project,
     dirty: bool,
     timeline: TimelineHistory,
-    missing_assets: HashSet<String>,
+    asset_statuses: BTreeMap<String, AssetStatus>,
 }
 
 impl Document {
@@ -49,6 +51,7 @@ impl Document {
             name: name.to_owned(),
             frame_rate: FrameRate::new(NonZeroU32::new(30).unwrap(), NonZeroU32::MIN),
             assets: Vec::new(),
+            asset_folders: Vec::new(),
             layers: Vec::new(),
             stage: Stage::default(),
             timeline_settings: Default::default(),
@@ -59,47 +62,8 @@ impl Document {
             timeline: TimelineHistory::new(&project),
             project,
             dirty: false,
-            missing_assets: HashSet::new(),
+            asset_statuses: BTreeMap::new(),
         })
-    }
-
-    pub fn import_media(&mut self, source: &Path) -> io::Result<()> {
-        let asset = media_edit::import(&self.path, source)?;
-        if self
-            .project
-            .assets
-            .iter()
-            .any(|existing| existing.content == asset.content)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "This media is already in the library",
-            ));
-        }
-        self.project.assets.push(asset);
-        self.dirty = true;
-        Ok(())
-    }
-
-    pub fn rename_asset(&mut self, id: &str, name: &str) -> io::Result<()> {
-        let name = name.trim();
-        if name.is_empty() || name.chars().any(char::is_control) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Enter a media name",
-            ));
-        }
-        let asset = self
-            .project
-            .assets
-            .iter_mut()
-            .find(|asset| asset.id == id)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Media no longer exists"))?;
-        if asset.name != name {
-            asset.name = name.to_owned();
-            self.dirty = true;
-        }
-        Ok(())
     }
 
     pub fn place_media(
@@ -453,10 +417,12 @@ impl Document {
 
     pub fn undo(&mut self) {
         self.timeline.undo(&mut self.project);
+        self.refresh_assets(false);
     }
 
     pub fn redo(&mut self) {
         self.timeline.redo(&mut self.project);
+        self.refresh_assets(false);
     }
 
     pub fn open(path: &Path) -> io::Result<Self> {
@@ -467,9 +433,9 @@ impl Document {
             timeline: TimelineHistory::new(&project),
             project,
             dirty: false,
-            missing_assets: HashSet::new(),
+            asset_statuses: BTreeMap::new(),
         };
-        document.refresh_assets();
+        document.refresh_assets(false);
         Ok(document)
     }
 
@@ -500,37 +466,8 @@ impl Document {
     }
 
     pub fn validate(&mut self) -> io::Result<()> {
-        self.refresh_assets();
+        self.refresh_assets(true);
         project_file::validate(&self.project)?;
         project_file::check_assets(&self.project, &self.path)
-    }
-
-    pub fn relink(&mut self, id: &str, source: &Path) -> io::Result<()> {
-        project_file::relink_asset(&mut self.project, &self.path, id, source)?;
-        self.missing_assets.remove(id);
-        self.dirty = true;
-        Ok(())
-    }
-
-    pub fn asset_missing(&self, id: &str) -> bool {
-        self.missing_assets.contains(id)
-    }
-
-    fn refresh_assets(&mut self) {
-        for asset in &mut self.project.assets {
-            if asset.video_duration.is_none()
-                && matches!(asset.content, AssetRef::Media { .. })
-                && let Ok(probe) = VideoProbe::open(&project_file::asset_path(&self.path, asset))
-            {
-                asset.video_duration = Some(probe.duration);
-            }
-        }
-        self.missing_assets = self
-            .project
-            .assets
-            .iter()
-            .filter(|asset| !project_file::asset_path(&self.path, asset).is_file())
-            .map(|asset| asset.id.clone())
-            .collect();
     }
 }
