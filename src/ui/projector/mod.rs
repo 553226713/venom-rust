@@ -20,6 +20,10 @@ use output_window::OutputWindow;
 
 #[derive(Default)]
 pub struct Projectors {
+    pub black: bool,
+    pub program_outputs: Vec<String>,
+    restore: std::collections::BTreeSet<String>,
+    projections: Arc<std::sync::Mutex<crate::projection::Projections>>,
     configuration: Option<Result<PathBuf, String>>,
     bindings: Bindings,
     windows: BTreeMap<String, OutputWindow>,
@@ -27,14 +31,64 @@ pub struct Projectors {
     refresh_at: Option<Instant>,
     feedback: Option<Result<String, String>>,
     screen_error: Option<String>,
+    projection_error: Option<String>,
+    last_complete: Option<Arc<ClusterScene>>,
 }
 
 impl Projectors {
+    pub fn take_prepared(&mut self, prepared: Self) {
+        self.last_complete = None;
+        self.projections = prepared.projections;
+    }
+    pub fn prepare(&mut self, ctx: &egui::Context, scene: &ClusterScene) -> bool {
+        if !scene
+            .program
+            .stage
+            .outputs
+            .iter()
+            .any(|o| o.projector.as_ref().is_some_and(|p| p.enabled))
+        {
+            self.projection_error = None;
+            *self.projections.lock().unwrap() = Default::default();
+            return true;
+        }
+        let models = scene.models.clone();
+
+        let mut projections = self.projections.lock().unwrap();
+        projections.update(
+            ctx,
+            &scene.program.stage.outputs,
+            &scene.program.scene_objects,
+            |id| {
+                scene
+                    .models
+                    .contains_key(id)
+                    .then(|| scene.program.assets.get(id).cloned())
+                    .flatten()
+            },
+            move |id| {
+                models
+                    .get(id)
+                    .cloned()
+                    .ok_or_else(|| std::io::Error::other(id.to_owned()))
+            },
+        );
+
+        self.projection_error = projections.error.clone();
+        scene
+            .program
+            .stage
+            .outputs
+            .iter()
+            .all(|o| projections.ready(o))
+    }
+
     pub fn update(&mut self, frame: &eframe::Frame, runner: &str, program: &Program) {
         let configuration =
             layout::config_path(&program.project_id, runner).map_err(|error| error.to_string());
         if self.configuration.as_ref() != Some(&configuration) {
             self.windows.clear();
+            self.restore.clear();
             self.configuration = Some(configuration);
             self.reload();
         }
@@ -60,19 +114,60 @@ impl Projectors {
                     Some(Target::Windowed) => true,
                     None => false,
                 };
+            if !available && matches!(self.bindings.get(output), Some(Target::Fullscreen(_))) {
+                self.restore.insert(output.clone());
+            }
             unavailable |= !available;
             available && !window.closed()
         });
+        if !self.restore.is_empty() {
+            self.restore.retain(|id| {
+                if let Some(Target::Fullscreen(name)) = self.bindings.get(id)
+                    && self.displays.iter().any(|d| &d.name == name)
+                    && program.stage.outputs.iter().any(|o| &o.id == id)
+                {
+                    self.windows
+                        .insert(id.clone(), OutputWindow::new(self.projections.clone()));
+                    false
+                } else {
+                    true
+                }
+            });
+            if self.restore.is_empty() {
+                self.feedback = None;
+            }
+        }
         if unavailable {
             self.feedback = Some(Err(tr("An output closed because its display is unavailable. Reopen outputs after reconnecting it.").into()));
         }
     }
 
+    pub fn status(&self, program: &Program) -> Vec<String> {
+        program
+            .stage
+            .outputs
+            .iter()
+            .filter_map(|o| {
+                let target = self.bindings.get(&o.id)?;
+                Some(format!(
+                    "{} · {} · {}",
+                    o.display_name(),
+                    target.label(),
+                    if self.windows.contains_key(&o.id) {
+                        tr("Open")
+                    } else {
+                        tr("Closed")
+                    }
+                ))
+            })
+            .collect()
+    }
     pub fn error(&self) -> Option<&str> {
         self.feedback
             .as_ref()
             .and_then(|feedback| feedback.as_ref().err())
             .or(self.screen_error.as_ref())
+            .or(self.projection_error.as_ref())
             .map(String::as_str)
     }
 
@@ -84,7 +179,7 @@ impl Projectors {
         if let Some(Err(error)) = &self.feedback {
             ui.colored_label(Color32::LIGHT_RED, error);
         }
-        egui::CollapsingHeader::new("Outputs").show(ui, |ui| {
+        egui::CollapsingHeader::new(tr("Outputs")).show(ui, |ui| {
             if !x11 {
                 ui.weak(tr("Use a virtual screen and press F11 on the desired display. Named binding is available in X11."));
             }
@@ -141,11 +236,29 @@ impl Projectors {
         });
     }
 
-    pub fn present(&self, ctx: &egui::Context, scene: &ClusterScene) {
+    pub fn present(&mut self, ctx: &egui::Context, scene: &ClusterScene) {
         if self.windows.is_empty() {
+            self.last_complete = None;
             return;
         }
-        let scene = Arc::new(scene.clone());
+        // Hold one coherent frame across all outputs during a seek. Never carry
+        // it into another programme or override an intentional empty interval.
+        let pending = scene
+            .layers
+            .iter()
+            .any(|layer| matches!(layer.content, venom::runner::ClusterContent::Unavailable));
+        let scene = if pending
+            && let Some(old) = self
+                .last_complete
+                .as_ref()
+                .filter(|prev| Arc::ptr_eq(&prev.program, &scene.program))
+        {
+            old.clone()
+        } else {
+            let next = Arc::new(scene.clone());
+            self.last_complete = (!pending).then(|| next.clone());
+            next
+        };
         let mut windowed = 0;
         for output in &scene.program.stage.outputs {
             if let Some(window) = self.windows.get(&output.id) {
@@ -155,7 +268,11 @@ impl Projectors {
                         self.displays.iter().find(|display| &display.name == name)
                     }
                 };
-                window.show(ctx, &scene, output, monitor, windowed);
+                let mut output = output.clone();
+                if self.program_outputs.contains(&output.id) {
+                    output.test_pattern = None
+                }
+                window.show(ctx, &scene, &output, monitor, windowed, self.black);
                 windowed += usize::from(monitor.is_none());
             }
         }
@@ -208,8 +325,10 @@ impl Projectors {
                     missing.push(name.as_str());
                     continue;
                 }
-                self.windows
-                    .insert(output.id.clone(), OutputWindow::default());
+                self.windows.insert(
+                    output.id.clone(),
+                    OutputWindow::new(self.projections.clone()),
+                );
             }
             if !missing.is_empty() {
                 return Err(venom::localization::message(

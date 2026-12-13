@@ -117,8 +117,8 @@ impl EdgeBlend {
                 let position = match index {
                     0 => uv[0],
                     1 => 1.0 - uv[0],
-                    2 => 1.0 - uv[1],
-                    _ => uv[1],
+                    2 => uv[1],
+                    _ => 1.0 - uv[1],
                 };
                 s_curve((position / width).clamp(0.0, 1.0), gamma)
             })

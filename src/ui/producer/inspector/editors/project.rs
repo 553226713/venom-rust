@@ -154,12 +154,12 @@ impl PropertyEditor for ProjectEditor {
                     )
                     .clicked()
                 {
-                    actions.push(InspectorAction::Edit(InspectorEdit::Screen(
+                    actions.push(InspectorAction::Edit(InspectorEdit::Screen(Box::new(
                         ScreenEdit::ResizeStage {
                             width: NonZeroU32::new(self.width).unwrap(),
                             height: NonZeroU32::new(self.height).unwrap(),
                         },
-                    )));
+                    ))));
                 }
                 if ui.button(tr("Use current")).clicked() {
                     self.width = project.stage.width.get();

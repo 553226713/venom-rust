@@ -29,12 +29,26 @@ impl ClusterAudio {
             .as_ref()
             .map(|plan| plan.clock.at(start))
             .unwrap_or_default();
+        let mut peaks = [0u8; 2];
         (0..count).map(move |index| {
             let time = director_start
                 + Duration::from_nanos(index as u64 * 1_000_000_000 / u64::from(rate));
-            plan.as_ref()
+            let sample = plan
+                .as_ref()
                 .map(|plan| plan.sample(time, rate))
-                .unwrap_or_default()
+                .unwrap_or_default();
+            for (peak, value) in peaks.iter_mut().zip([sample.0, sample.1]) {
+                *peak = (*peak).max((value.abs() * 100.0).round() as u8);
+            }
+            if index + 1 == count
+                && let Ok(mut state) = self.state.try_lock()
+            {
+                let stored = state.peaks.get_or_insert([0, 0]);
+                for i in 0..2 {
+                    stored[i] = stored[i].max(peaks[i]);
+                }
+            }
+            sample
         })
     }
 }

@@ -66,29 +66,35 @@ pub fn cue(ui: &mut Ui, cue: &MediaCue, name: &str, video: bool, duration: u64) 
 
 pub fn output(ui: &mut Ui, stage: &Stage, output: &StageOutput, color: Color32) {
     card(ui, 104.0, |_, painter, rect| {
-        let stage_rect = fit_rect(rect, stage.width.get() as f32, stage.height.get() as f32);
-        painter.rect_filled(stage_rect, 2, Color32::from_rgb(25, 31, 40));
-        painter.rect_stroke(
-            stage_rect,
-            2,
-            Stroke::new(1.0, theme::BORDER),
-            egui::StrokeKind::Inside,
-        );
-        let crop = Rect::from_min_max(
-            Pos2::new(
-                stage_rect.left() + stage_rect.width() * output.x as f32 / stage.width.get() as f32,
-                stage_rect.top()
-                    + stage_rect.height() * output.y as f32 / stage.height.get() as f32,
-            ),
-            Pos2::new(
-                stage_rect.left()
-                    + stage_rect.width() * (output.x + output.width.get()) as f32
-                        / stage.width.get() as f32,
-                stage_rect.top()
-                    + stage_rect.height() * (output.y + output.height.get()) as f32
-                        / stage.height.get() as f32,
-            ),
-        );
+        let crop = if output.projector.as_ref().is_some_and(|p| p.enabled) {
+            fit_rect(rect, output.width.get() as f32, output.height.get() as f32)
+        } else {
+            let stage_rect = fit_rect(rect, stage.width.get() as f32, stage.height.get() as f32);
+            painter.rect_filled(stage_rect, 2, Color32::from_rgb(25, 31, 40));
+            painter.rect_stroke(
+                stage_rect,
+                2,
+                Stroke::new(1.0, theme::BORDER),
+                egui::StrokeKind::Inside,
+            );
+            let crop = Rect::from_min_max(
+                Pos2::new(
+                    stage_rect.left()
+                        + stage_rect.width() * output.x as f32 / stage.width.get() as f32,
+                    stage_rect.top()
+                        + stage_rect.height() * output.y as f32 / stage.height.get() as f32,
+                ),
+                Pos2::new(
+                    stage_rect.left()
+                        + stage_rect.width() * (output.x + output.width.get()) as f32
+                            / stage.width.get() as f32,
+                    stage_rect.top()
+                        + stage_rect.height() * (output.y + output.height.get()) as f32
+                            / stage.height.get() as f32,
+                ),
+            );
+            crop
+        };
         painter.rect_filled(crop, 1, color.linear_multiply(0.28));
         painter.rect_stroke(crop, 1, Stroke::new(2.0, color), egui::StrokeKind::Inside);
         if let Some(calibration) = output.calibration.as_ref() {

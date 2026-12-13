@@ -7,6 +7,9 @@ use crate::{media_library::MediaAction, output_routing::Target, selection::Selec
 
 pub enum InspectorAction {
     Edit(InspectorEdit),
+    Preset(venom::producer::PresetEdit),
+    ExportPreset(String),
+    ImportPreset,
     Select(SelectionTarget),
     Media(MediaAction),
     Timeline(crate::timeline_command::TimelineCommand),
@@ -17,10 +20,11 @@ pub enum InspectorAction {
 }
 
 pub enum InspectorEdit {
+    Scene(venom::producer::SceneEdit),
     ProjectName(String),
     Cue(CueEdit),
     Track { id: String, edit: TrackEdit },
-    Screen(ScreenEdit),
+    Screen(Box<ScreenEdit>),
     Shape(ShapeEdit),
     Section(SectionEdit),
     Marker(TimelineAnnotation),

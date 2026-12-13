@@ -34,6 +34,7 @@ impl MeshGridEditor {
         calibration: &mut ScreenCalibration,
         can_edit: bool,
         output_id: &str,
+        selected: Option<crate::calibration_handle::CalibrationHandle>,
     ) -> bool {
         if calibration.mode != ScreenWarpMode::Mesh {
             return false;
@@ -172,6 +173,7 @@ impl MeshGridEditor {
                 &[
                     (MeshInterpolation::Bilinear, tr("Linear")),
                     (MeshInterpolation::Cubic, tr("Smooth")),
+                    (MeshInterpolation::Bezier, tr("Bézier")),
                 ],
             );
         });
@@ -184,6 +186,77 @@ impl MeshGridEditor {
         ui.label(theme::muted(tr(
             "Linear keeps each cell flat. Smooth uses a cubic lattice for continuous curves between control points.",
         )));
+        if let Some(crate::calibration_handle::CalibrationHandle::Mesh { row, col }) = selected
+            && let Some(mesh) = calibration.mesh.as_mut()
+            && let Some(mut point) = mesh.point(row, col)
+        {
+            ui.label(message(
+                "Point · row {row}, column {col}",
+                &[("row", &(row + 1)), ("col", &(col + 1))],
+            ));
+            ui.add_enabled_ui(can_edit, |ui| {
+                let old = point;
+                field::pair_f32(ui, "X", &mut point.x, "Y", &mut point.y);
+                if point != old {
+                    changed |= mesh.set_point(row, col, point);
+                }
+                if interpolation == MeshInterpolation::Bezier
+                    && let Some(mut pair) = mesh.handles(row, col)
+                {
+                    let before = pair;
+                    for (label, h) in [tr("Horizontal tangent"), tr("Vertical tangent")]
+                        .into_iter()
+                        .zip(&mut pair)
+                    {
+                        ui.label(label);
+                        field::pair_f32(ui, "ΔX", &mut h.x, "ΔY", &mut h.y);
+                    }
+                    if pair != before {
+                        mesh.set_handles(row, col, Some(pair));
+                        changed = true;
+                    }
+                    if ui.button(tr("Auto tangents")).clicked() {
+                        mesh.set_handles(row, col, None);
+                        changed = true;
+                    }
+                }
+                ui.label(tr("Source grid"));
+                ui.horizontal_wrapped(|ui| {
+                    for (axis, index) in [col, row].into_iter().enumerate() {
+                        let mut value = mesh.source_line(axis, index);
+                        let inner =
+                            index > 0 && index + 1 < usize::from([mesh.cols, mesh.rows][axis]);
+                        let range = if inner {
+                            mesh.source_line(axis, index - 1) + 0.0011
+                                ..=mesh.source_line(axis, index + 1) - 0.0011
+                        } else {
+                            0.0..=1.0
+                        };
+                        if ui
+                            .add_enabled(
+                                inner,
+                                egui::DragValue::new(&mut value)
+                                    .prefix(["U ", "V "][axis])
+                                    .speed(0.001)
+                                    .fixed_decimals(4)
+                                    .range(range),
+                            )
+                            .changed()
+                        {
+                            changed |= mesh.set_source_line(axis, index, value);
+                        }
+                    }
+                    if ui.button(tr("Even spacing")).clicked() {
+                        mesh.source_axes = Default::default();
+                        changed = true;
+                    }
+                });
+            });
+        } else {
+            ui.label(theme::muted(tr(
+                "Select a point in Layout. Tab cycles points. Alt bypasses snapping.",
+            )));
+        }
         changed
     }
 }

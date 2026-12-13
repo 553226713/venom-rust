@@ -13,6 +13,7 @@ pub(super) struct OutputFinishCallback {
     gammas: [f32; 4],
     black: [f32; 3],
     feather: f32,
+    reduction: [f32; 4],
     mapping: [f32; 4],
     format: wgpu::TextureFormat,
     bindings: OnceLock<wgpu::BindGroup>,
@@ -26,6 +27,7 @@ impl OutputFinishCallback {
         gammas: [f32; 4],
         black: [f32; 3],
         feather: f32,
+        reduction: [f32; 4],
         mapping: [f32; 4],
         format: wgpu::TextureFormat,
     ) -> Self {
@@ -35,6 +37,7 @@ impl OutputFinishCallback {
             gammas,
             black,
             feather,
+            reduction,
             mapping,
             format,
             bindings: OnceLock::new(),
@@ -61,6 +64,7 @@ impl CallbackTrait for OutputFinishCallback {
             [self.black[0], self.black[1], self.black[2], 0.0],
             [self.feather, 0.0, 0.0, 0.0],
             self.mapping,
+            self.reduction,
         ];
         let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("output finishing parameters"),

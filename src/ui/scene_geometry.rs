@@ -67,10 +67,14 @@ pub fn warped_texture_mesh(
     let steps = ((image.width().max(image.height()) / 32.0).ceil() as usize)
         .max(warp.subdivision_hint())
         .clamp(8, 96);
-    let mut points = Vec::with_capacity((steps + 1) * (steps + 1));
-    for row in 0..=steps {
-        for column in 0..=steps {
-            let uv = vec2(column as f32 / steps as f32, row as f32 / steps as f32);
+    let [xs, ys] = warp.sample_grid(image, steps);
+    if xs.len() < 2 || ys.len() < 2 {
+        return Some(egui::Mesh::with_texture(texture));
+    }
+    let mut points = Vec::with_capacity(xs.len() * ys.len());
+    for &y in &ys {
+        for &x in &xs {
+            let uv = vec2(x, y);
             let source = pos2(
                 image.left() + uv.x * image.width(),
                 image.top() + uv.y * image.height(),
@@ -86,9 +90,9 @@ pub fn warped_texture_mesh(
             color,
         });
     }
-    let width = steps + 1;
-    for row in 0..steps {
-        for column in 0..steps {
+    let width = xs.len();
+    for row in 0..ys.len() - 1 {
+        for column in 0..width - 1 {
             let top_left = (row * width + column) as u32;
             let top_right = top_left + 1;
             let bottom_left = ((row + 1) * width + column) as u32;

@@ -112,50 +112,33 @@ pub fn validate(project: &Project) -> io::Result<()> {
         }
     }
 
+    let mut objects = HashSet::new();
+    for object in &project.scene_objects {
+        add_id(&mut objects, &object.id, "3D object")?;
+        object.validate()?;
+        if let Some(id) = object.shape.asset_id()
+            && !project.assets.iter().any(|a| {
+                a.id == id && a.managed && a.content.extension() == object.shape.model_extension()
+            })
+        {
+            return Err(invalid(crate::localization::tr(
+                "The scene model requires a matching managed asset",
+            )));
+        }
+    }
     let mut surfaces = HashSet::new();
     for shape in &project.stage.surfaces {
         add_id(&mut surfaces, &shape.id, "projection surface")?;
         shape.validate()?;
     }
-    let mut outputs = HashSet::new();
-    for output in &project.stage.outputs {
-        add_id(&mut outputs, &output.id, "output")?;
-        let mut masks = HashSet::new();
-        for mask in &output.masks {
-            add_id(&mut masks, &mask.id, "output mask")?;
-            mask.validate()?;
-        }
-        if !project.stage.contains(output) {
-            return Err(invalid(format!(
-                "Output {:?} exceeds the stage bounds",
-                output.id
-            )));
-        }
-        if let Some(calibration) = &output.calibration {
-            calibration
-                .validate()
-                .map_err(|error| invalid(error.message()))?;
-        }
-        if !output.edge_blend.validate() {
-            return Err(invalid(format!(
-                "Output {:?} has invalid edge blend values",
-                output.id
-            )));
-        }
-        if !output.black_level.validate() {
-            return Err(invalid(format!(
-                "Output {:?} has invalid black level values",
-                output.id
-            )));
-        }
-        if !output.color.validate() {
-            return Err(invalid(format!(
-                "Output {:?} has invalid color correction values",
-                output.id
-            )));
+    let outputs = validate_outputs(&project.stage)?;
+    let mut names = HashSet::new();
+    for preset in &project.calibration_presets {
+        validate_preset(preset)?;
+        if !names.insert(&preset.name) {
+            return Err(invalid("This calibration preset name is already in use"));
         }
     }
-
     let mut layers = HashSet::new();
     let mut cues = HashSet::new();
     let mut groups = HashMap::<&str, usize>::new();
@@ -259,4 +242,84 @@ fn add_id<'a>(ids: &mut HashSet<&'a str>, id: &'a str, kind: &str) -> io::Result
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+pub(crate) fn validate_preset(preset: &crate::model::CalibrationPreset) -> io::Result<()> {
+    if preset.version != 1 {
+        return Err(invalid("Unsupported calibration preset version"));
+    }
+    if preset.name.trim().is_empty()
+        || preset.name.trim() != preset.name
+        || preset.name.chars().any(char::is_control)
+    {
+        return Err(invalid("Enter a calibration preset name"));
+    }
+    if preset.stage.outputs.is_empty()
+        || !preset.stage.surfaces.is_empty()
+        || preset
+            .stage
+            .outputs
+            .iter()
+            .any(|o| o.test_pattern.is_some())
+    {
+        return Err(invalid("Invalid calibration preset"));
+    }
+    validate_outputs(&preset.stage)?;
+    Ok(())
+}
+
+fn validate_outputs(stage: &crate::model::Stage) -> io::Result<HashSet<&str>> {
+    let mut outputs = HashSet::new();
+    for output in &stage.outputs {
+        add_id(&mut outputs, &output.id, "output")?;
+        if let Some(p) = &output.projector {
+            p.validate()?;
+        }
+        let mut masks = HashSet::new();
+        for mask in &output.masks {
+            add_id(&mut masks, &mask.id, "output mask")?;
+            mask.validate()?;
+        }
+        if !stage.contains(output) {
+            return Err(invalid(format!(
+                "Output {:?} exceeds the stage bounds",
+                output.id
+            )));
+        }
+        if let Some(calibration) = &output.calibration {
+            calibration
+                .validate()
+                .map_err(|error| invalid(error.message()))?;
+        }
+        if let Some(id) = &output.blend_partner
+            && !stage.outputs.iter().any(|other| {
+                &other.id == id
+                    && other.blend_partner.as_ref() == Some(&output.id)
+                    && crate::model::BlendOverlap::between(output, other)
+                        .is_some_and(|o| o.pixels as f32 <= o.max_pixels())
+            })
+        {
+            return Err(invalid("Invalid blend pair"));
+        }
+        if !output.edge_blend.validate() {
+            return Err(invalid(format!(
+                "Output {:?} has invalid edge blend values",
+                output.id
+            )));
+        }
+        if !output.black_level.validate() {
+            return Err(invalid(format!(
+                "Output {:?} has invalid black level values",
+                output.id
+            )));
+        }
+        if !output.color.validate() {
+            return Err(invalid(format!(
+                "Output {:?} has invalid color correction values",
+                output.id
+            )));
+        }
+    }
+
+    Ok(outputs)
 }

@@ -54,7 +54,7 @@ pub(super) fn place(
     let duration = match asset.content {
         AssetRef::Media { .. } => asset
             .duration()
-            .map_or(VideoProbe::open(&source)?.duration, |duration| duration),
+            .unwrap_or(VideoProbe::open(&source)?.duration),
         AssetRef::Image { .. } => Duration::from_secs(5),
         AssetRef::File { .. } => {
             return Err(io::Error::other(

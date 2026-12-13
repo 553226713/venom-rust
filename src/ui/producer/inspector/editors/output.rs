@@ -26,6 +26,10 @@ pub struct OutputEditor {
     identity: Option<String>,
     confirm_delete: bool,
     mesh: MeshGridEditor,
+    presets: super::output_presets::PresetEditor,
+    color_match: super::output_color::ColorEditor,
+    blend: super::output_blend::BlendEditor,
+    clipboard: Option<ScreenCalibration>,
     geometry_error: Option<CalibrationError>,
 }
 
@@ -55,7 +59,7 @@ impl PropertyEditor for OutputEditor {
             .unwrap_or(0);
         let color = stage_view::output_color(index);
         InspectorSummary {
-            kind: tr("OUTPUT"),
+            kind: tr("PROJECTOR"),
             title: output.display_name().to_owned(),
             subtitle: format!("{} × {} px", output.width, output.height),
             color,
@@ -78,7 +82,17 @@ impl PropertyEditor for OutputEditor {
             self.identity = Some(current.id.clone());
             self.confirm_delete = false;
             self.mesh.reset();
+            self.color_match = Default::default();
+            self.blend = Default::default();
             self.geometry_error = None;
+        }
+        if ui
+            .data_mut(|d| {
+                d.remove_temp::<bool>(egui::Id::unique(("request-delete-projector", &current.id)))
+            })
+            .is_some()
+        {
+            self.confirm_delete = true;
         }
         let mut edited = current.clone();
         let mut changed = false;
@@ -90,6 +104,8 @@ impl PropertyEditor for OutputEditor {
             .unwrap_or(0);
         let color = stage_view::output_color(index);
         preview::output(ui, &project.stage, &edited, color);
+        self.presets.draw(ui, ctx, actions);
+        changed |= super::projector::draw(ui, &mut edited, ctx.can_edit);
 
         let header = section::header(ui, "output-identity", tr("IDENTITY"), true, None);
         if header.open {
@@ -109,18 +125,31 @@ impl PropertyEditor for OutputEditor {
         }
         section::gap(ui);
 
-        let header = section::header(ui, "output-crop", tr("CROP"), true, None);
+        let projected = edited.projector.as_ref().is_some_and(|p| p.enabled);
+        let header = section::header(
+            ui,
+            "output-crop",
+            if projected {
+                tr("Output resolution")
+            } else {
+                tr("CROP")
+            },
+            true,
+            None,
+        );
         if header.open {
-            ui.add_enabled_ui(ctx.can_edit, |ui| {
-                let mut x = edited.x as u64;
-                let mut y = edited.y as u64;
-                let (rx, ry) = field::pair_u64(ui, "X", &mut x, "Y", &mut y);
-                if rx.changed() || ry.changed() {
-                    edited.x = x.min(u32::MAX as u64) as u32;
-                    edited.y = y.min(u32::MAX as u64) as u32;
-                    changed = true;
-                }
-            });
+            if !projected {
+                ui.add_enabled_ui(ctx.can_edit, |ui| {
+                    let mut x = edited.x as u64;
+                    let mut y = edited.y as u64;
+                    let (rx, ry) = field::pair_u64(ui, "X", &mut x, "Y", &mut y);
+                    if rx.changed() || ry.changed() {
+                        edited.x = x.min(u32::MAX as u64) as u32;
+                        edited.y = y.min(u32::MAX as u64) as u32;
+                        changed = true;
+                    }
+                });
+            }
             ui.add_enabled_ui(ctx.can_edit, |ui| {
                 let before = (edited.width, edited.height);
                 field::pair_nonzero(ui, tr("W"), &mut edited.width, tr("H"), &mut edited.height);
@@ -138,6 +167,22 @@ impl PropertyEditor for OutputEditor {
         }
         section::gap(ui);
 
+        let header = section::header(ui, "output-target", tr("OUTPUT"), true, None);
+        if header.open {
+            let routing = ctx.routing;
+            routing.show_errors(ui);
+            let mut target = routing.binding(&edited.id);
+            let before = target.clone();
+            routing.choose_target(ui, &edited.id, &mut target);
+            if target != before {
+                actions.push(InspectorAction::SetOutputTarget {
+                    id: edited.id.clone(),
+                    target,
+                });
+            }
+        }
+        section::gap(ui);
+
         let header = section::header(ui, "output-geometry", tr("GEOMETRY"), true, None);
         if header.open {
             let mut mode = edited
@@ -150,7 +195,7 @@ impl PropertyEditor for OutputEditor {
                     ui,
                     &mut mode,
                     &[
-                        (None, tr("Direct crop")),
+                        (None, tr("Off")),
                         (Some(ScreenWarpMode::Corners), tr("Corners")),
                         (Some(ScreenWarpMode::Mesh), tr("Mesh")),
                     ],
@@ -172,15 +217,48 @@ impl PropertyEditor for OutputEditor {
                 changed = true;
             }
 
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        edited.calibration.is_some(),
+                        egui::Button::new(tr("Copy calibration")),
+                    )
+                    .clicked()
+                {
+                    self.clipboard = edited.calibration.clone().map(|mut cal| {
+                        if cal.mode == ScreenWarpMode::Corners {
+                            cal.mesh = None;
+                        }
+                        cal
+                    });
+                }
+                if ui
+                    .add_enabled(
+                        ctx.can_edit && self.clipboard.is_some(),
+                        egui::Button::new(tr("Paste calibration")),
+                    )
+                    .clicked()
+                {
+                    edited.calibration = self.clipboard.clone();
+                    changed = true;
+                }
+                if let Some(cal) = &self.clipboard {
+                    ui.label(theme::muted(match cal.mode {
+                        ScreenWarpMode::Corners => tr("Corners"),
+                        ScreenWarpMode::Mesh => tr("Mesh"),
+                    }));
+                }
+            });
             if edited.calibration.is_some() {
                 ui.horizontal(|ui| {
-                    let label = edited
-                        .calibration
-                        .as_ref()
-                        .map_or(tr("Direct crop"), |cal| match cal.mode {
-                            ScreenWarpMode::Corners => tr("Four-corner warp"),
-                            ScreenWarpMode::Mesh => tr("Mesh warp"),
-                        });
+                    let label =
+                        edited
+                            .calibration
+                            .as_ref()
+                            .map_or(tr("Off"), |cal| match cal.mode {
+                                ScreenWarpMode::Corners => tr("Four-corner warp"),
+                                ScreenWarpMode::Mesh => tr("Mesh warp"),
+                            });
                     ui.label(theme::muted(label));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
@@ -216,12 +294,17 @@ impl PropertyEditor for OutputEditor {
                         ui.add_enabled_ui(ctx.can_edit, |ui| {
                             for (index, label) in ["TL", "TR", "BR", "BL"].into_iter().enumerate() {
                                 let point = &mut calibration.corners[index];
+                                let mut label = theme::mono(label);
+                                if selection.point()
+                                    == Some(crate::calibration_handle::CalibrationHandle::Corner(
+                                        index,
+                                    ))
+                                {
+                                    label = label.color(theme::WARNING);
+                                }
                                 let before = (point.x, point.y);
                                 ui.horizontal(|ui| {
-                                    ui.add_sized(
-                                        [22.0, 24.0],
-                                        egui::Label::new(theme::mono(label)),
-                                    );
+                                    ui.add_sized([22.0, 24.0], egui::Label::new(label));
                                     field::pair_f32(ui, "X", &mut point.x, "Y", &mut point.y);
                                 });
                                 changed |= before != (point.x, point.y);
@@ -229,7 +312,13 @@ impl PropertyEditor for OutputEditor {
                         });
                     }
                     ScreenWarpMode::Mesh => {
-                        changed |= self.mesh.draw(ui, calibration, ctx.can_edit, &edited.id);
+                        changed |= self.mesh.draw(
+                            ui,
+                            calibration,
+                            ctx.can_edit,
+                            &edited.id,
+                            selection.point(),
+                        );
                     }
                 }
                 if calibration.mode == ScreenWarpMode::Mesh {
@@ -281,6 +370,7 @@ impl PropertyEditor for OutputEditor {
 
         let header = section::header(ui, "output-edge-blend", tr("EDGE BLEND"), true, None);
         if header.open {
+            changed |= self.blend.draw(ui, ctx, &mut edited, actions);
             ui.horizontal(|ui| {
                 ui.label(theme::muted(tr(
                     "Overlap feathering on the projector output",
@@ -327,9 +417,10 @@ impl PropertyEditor for OutputEditor {
                 ui.add_enabled_ui(ctx.can_edit, |ui| {
                     ui.add(
                         egui::Slider::new(&mut percent, 0.0..=50.0)
+                            .clamping(egui::SliderClamping::Edits)
                             .text(edge_label(edge))
                             .suffix("%")
-                            .fixed_decimals(0),
+                            .max_decimals(3),
                     );
                 });
                 if percent != before * 100.0 {
@@ -341,8 +432,9 @@ impl PropertyEditor for OutputEditor {
             ui.add_enabled_ui(ctx.can_edit, |ui| {
                 ui.add(
                     egui::Slider::new(&mut edited.edge_blend.gamma, 1.0..=4.0)
+                        .clamping(egui::SliderClamping::Edits)
                         .text(tr("Blend curve"))
-                        .fixed_decimals(1),
+                        .max_decimals(2),
                 );
             });
             changed |= edited.edge_blend.gamma != before;
@@ -356,8 +448,9 @@ impl PropertyEditor for OutputEditor {
                             ui.add_enabled_ui(ctx.can_edit, |ui| {
                                 ui.add(
                                     egui::Slider::new(&mut override_gamma, 1.0..=4.0)
+                                        .clamping(egui::SliderClamping::Edits)
                                         .text(edge_label(edge))
-                                        .fixed_decimals(1),
+                                        .max_decimals(2),
                                 );
                             });
                             if override_gamma != before {
@@ -393,6 +486,13 @@ impl PropertyEditor for OutputEditor {
                     }
                 });
             });
+            if ui
+                .add_enabled(ctx.can_edit, egui::Button::new(tr("Select test pattern…")))
+                .clicked()
+            {
+                section::reveal(ui, "output-test-pattern");
+                ui.ctx().request_repaint();
+            }
             for (label, value) in [
                 (tr("Red"), &mut edited.black_level.red),
                 (tr("Green"), &mut edited.black_level.green),
@@ -427,6 +527,7 @@ impl PropertyEditor for OutputEditor {
                 edited.black_level.feather = percent / 100.0;
                 changed = true;
             }
+            changed |= super::output_black::draw(ui, &mut edited, ctx.can_edit);
             if !edited.black_level.validate() {
                 ui.colored_label(theme::ERROR, tr("Black level values are out of range"));
             }
@@ -435,6 +536,7 @@ impl PropertyEditor for OutputEditor {
 
         let header = section::header(ui, "output-color", tr("COLOR CORRECTION"), true, None);
         if header.open {
+            changed |= self.color_match.draw(ui, ctx, &mut edited, actions);
             ui.horizontal(|ui| {
                 ui.label(theme::muted(tr("Linear-light output correction")));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -458,6 +560,7 @@ impl PropertyEditor for OutputEditor {
                                 brightness: 1.05,
                                 contrast: 1.12,
                                 gamma: 1.05,
+                                ..edited.color
                             },
                         ),
                         (
@@ -466,6 +569,7 @@ impl PropertyEditor for OutputEditor {
                                 brightness: 0.96,
                                 contrast: 0.92,
                                 gamma: 1.18,
+                                ..edited.color
                             },
                         ),
                     ] {
@@ -535,26 +639,6 @@ impl PropertyEditor for OutputEditor {
         }
         section::gap(ui);
 
-        let header = section::header(ui, "output-target", tr("OUTPUT"), true, None);
-        if header.open {
-            if let Some(routing) = ctx.routing {
-                let mut target = routing.binding(&edited.id);
-                let before = target.clone();
-                routing.choose_target(ui, &edited.id, &mut target);
-                if target != before {
-                    actions.push(InspectorAction::SetOutputTarget {
-                        id: edited.id.clone(),
-                        target,
-                    });
-                }
-            } else {
-                ui.label(theme::muted(tr(
-                    "Open the Layout workspace to bind a display.",
-                )));
-            }
-        }
-        section::gap(ui);
-
         let header = section::header(ui, "output-masks", tr("MASKS"), true, None);
         if header.open {
             ui.horizontal(|ui| {
@@ -583,9 +667,9 @@ impl PropertyEditor for OutputEditor {
                 && edited.color.validate();
             if valid {
                 self.geometry_error = None;
-                actions.push(InspectorAction::Edit(InspectorEdit::Screen(
+                actions.push(InspectorAction::Edit(InspectorEdit::Screen(Box::new(
                     ScreenEdit::Update(edited.clone()),
-                )));
+                ))));
             } else if let Err(error) = calibration_check {
                 self.geometry_error = Some(error);
             }
@@ -593,16 +677,16 @@ impl PropertyEditor for OutputEditor {
 
         section::gap(ui);
         ui.horizontal_wrapped(|ui| {
-            if ui.button(tr("Preview screen")).clicked() {
+            if ui.button(tr("Projector view")).clicked() {
                 actions.push(InspectorAction::PreviewOutput(edited.id.clone()));
             }
             if ui
                 .add_enabled(ctx.can_edit, egui::Button::new(tr("Duplicate")))
                 .clicked()
             {
-                actions.push(InspectorAction::Edit(InspectorEdit::Screen(
+                actions.push(InspectorAction::Edit(InspectorEdit::Screen(Box::new(
                     ScreenEdit::Duplicate(edited.id.clone()),
-                )));
+                ))));
             }
             if ui
                 .add_enabled(ctx.can_edit, egui::Button::new(tr("Delete…")))
@@ -620,7 +704,7 @@ impl PropertyEditor for OutputEditor {
                 .count();
             let choice = ConfirmDialog::new(
                 ("delete-output", edited.id.clone()),
-                tr("Delete screen"),
+                tr("Delete projector"),
                 message(
                     "Delete {name}? {count} cue(s) will move to the full stage.",
                     &[("name", &edited.display_name()), ("count", &references)],
@@ -632,12 +716,12 @@ impl PropertyEditor for OutputEditor {
             .show(ui.ctx());
             match choice {
                 Some(ConfirmAction::Primary) => {
-                    actions.push(InspectorAction::Edit(InspectorEdit::Screen(
+                    actions.push(InspectorAction::Edit(InspectorEdit::Screen(Box::new(
                         ScreenEdit::Delete {
                             id: edited.id.clone(),
                             move_cues_to_stage: true,
                         },
-                    )));
+                    ))));
                     self.confirm_delete = false;
                 }
                 Some(ConfirmAction::Cancelled | ConfirmAction::Dismissed) => {
@@ -660,7 +744,7 @@ impl PropertyEditor for OutputEditor {
     }
 }
 
-fn test_pattern_options() -> [Option<OutputTestPattern>; 8] {
+fn test_pattern_options() -> [Option<OutputTestPattern>; 9] {
     [
         None,
         Some(OutputTestPattern::Grid),
@@ -670,6 +754,7 @@ fn test_pattern_options() -> [Option<OutputTestPattern>; 8] {
         Some(OutputTestPattern::GrayGradient),
         Some(OutputTestPattern::Checkerboard),
         Some(OutputTestPattern::White),
+        Some(OutputTestPattern::Black),
     ]
 }
 
@@ -682,11 +767,12 @@ fn test_pattern_label(pattern: Option<OutputTestPattern>) -> String {
         Some(OutputTestPattern::GraySteps) => tr("Gray steps").to_owned(),
         Some(OutputTestPattern::GrayGradient) => tr("Gray gradient").to_owned(),
         Some(OutputTestPattern::Checkerboard) => tr("Checkerboard").to_owned(),
+        Some(OutputTestPattern::Black) => tr("Full black").to_owned(),
         Some(OutputTestPattern::White) => tr("Full white").to_owned(),
     }
 }
 
-fn edge_label(edge: BlendEdge) -> &'static str {
+pub(super) fn edge_label(edge: BlendEdge) -> &'static str {
     match edge {
         BlendEdge::Left => tr("Left edge"),
         BlendEdge::Right => tr("Right edge"),

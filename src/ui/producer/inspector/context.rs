@@ -8,7 +8,7 @@ pub struct InspectorContext<'a> {
     pub frame: u64,
     pub can_edit: bool,
     pub show_advanced: bool,
-    pub routing: Option<&'a LayoutRouting>,
+    pub routing: &'a LayoutRouting,
     pub poster: Option<&'a eframe::egui::TextureHandle>,
 }
 

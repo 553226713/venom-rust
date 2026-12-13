@@ -36,11 +36,19 @@ impl ProducerApp {
             .name("producer-save".into())
             .spawn(move || {
                 let result = (|| {
+                    let backup_error = super::backups::preserve(&path).err();
                     venom::project_file::save(&path, &project)?;
                     if let Some(bindings) = bindings {
                         bindings.persist()?;
                     }
-                    Ok(tr("Project saved").into())
+                    Ok(if let Some(e) = backup_error {
+                        venom::localization::message(
+                            "Project saved · backup failed: {error}",
+                            &[("error", &e)],
+                        )
+                    } else {
+                        tr("Project saved").into()
+                    })
                 })();
                 let _ = sender.send((Some(project), result));
                 ctx.request_repaint();

@@ -29,7 +29,7 @@ impl ProducerApp {
             frame: self.position.frame,
             can_edit: self.job.is_none() && self.media_import.is_none(),
             show_advanced: false,
-            routing: Some(self.stage.routing()),
+            routing: self.stage.routing(),
             poster: poster.as_ref(),
         };
         let actions = self.inspector.draw(ui, &self.selection, &ctx);
@@ -45,30 +45,15 @@ impl ProducerApp {
         match &target {
             SelectionTarget::Cue(id) => {
                 self.timeline_view.select(Some(id.clone()));
-                self.stage.set_selected_output(None);
             }
             SelectionTarget::Track(id) => {
                 self.timeline_view.select(None);
                 self.timeline_view.focus_track(Some(id.clone()));
-                self.stage.set_selected_output(None);
-            }
-            SelectionTarget::Output(id) => {
-                if self.selection.is_cue() {
-                    self.timeline_view.select(None);
-                }
-                self.stage.set_selected_output(Some(id.clone()));
-            }
-            SelectionTarget::Stage => {
-                if self.selection.is_cue() {
-                    self.timeline_view.select(None);
-                }
-                self.stage.set_selected_output(None);
             }
             _ => {
                 if self.selection.is_cue() {
                     self.timeline_view.select(None);
                 }
-                self.stage.set_selected_output(None);
             }
         }
         self.selection.select(target, origin);
@@ -94,6 +79,13 @@ impl ProducerApp {
             return;
         }
         match action {
+            InspectorAction::ImportPreset => {
+                self.choose(crate::picker_kind::PickerKind::ImportPreset)
+            }
+            InspectorAction::ExportPreset(name) => {
+                self.choose(crate::picker_kind::PickerKind::ExportPreset(name))
+            }
+            InspectorAction::Preset(edit) => self.edit_preset(edit),
             InspectorAction::Edit(edit) => self.apply_inspector_edit(ctx, edit),
             InspectorAction::Select(target) => self.select(target, SelectionOrigin::Inspector),
             InspectorAction::Media(action) => self.media_action(action, ctx),
@@ -103,12 +95,10 @@ impl ProducerApp {
                 self.status = Some(Ok(tr("Output binding updated").into()));
             }
             InspectorAction::PreviewOutput(id) => {
-                self.stage.show_preview();
-                self.stage.set_preview_output(Some(id));
+                self.stage.set_preview_output(id);
             }
             InspectorAction::EditMasks(id) => self.stage.open_masks(id),
             InspectorAction::Playback(command) => {
-                self.stage.show_preview();
                 self.preview_command(command);
             }
         }
@@ -116,6 +106,7 @@ impl ProducerApp {
 
     fn apply_inspector_edit(&mut self, ctx: &egui::Context, edit: InspectorEdit) {
         match edit {
+            InspectorEdit::Scene(edit) => self.edit_scene(edit),
             InspectorEdit::ProjectName(name) => {
                 if let Some(document) = &mut self.document {
                     self.status =
@@ -126,7 +117,7 @@ impl ProducerApp {
             InspectorEdit::Track { id, edit } => {
                 self.run_timeline_command(ctx, TimelineCommand::EditTrack { id, action: edit })
             }
-            InspectorEdit::Screen(edit) => self.apply_screen_edit(edit),
+            InspectorEdit::Screen(edit) => self.apply_screen_edit(*edit),
             InspectorEdit::Shape(edit) => {
                 if let Some(document) = &mut self.document {
                     self.status = Some(
@@ -168,14 +159,54 @@ impl ProducerApp {
         self.apply_cue_edit(ctx, edit, frame);
     }
 
-    fn apply_screen_edit(&mut self, edit: ScreenEdit) {
+    pub(super) fn select_scene(&mut self, id: Option<String>) {
+        self.select(
+            id.map_or(SelectionTarget::Stage, SelectionTarget::SceneObject),
+            SelectionOrigin::Stage,
+        );
+    }
+    pub(super) fn edit_scene(&mut self, edit: venom::producer::SceneEdit) {
+        if self.job.is_some() || self.media_import.is_some() {
+            return;
+        }
+        if let Some(doc) = self.document.as_mut() {
+            self.status = Some(match doc.execute(edit) {
+                Ok(id) => {
+                    self.select_scene(id);
+                    Ok(tr("3D scene updated").to_owned())
+                }
+                Err(error) => Err(error),
+            });
+        }
+    }
+    pub(super) fn edit_preset(&mut self, edit: venom::producer::PresetEdit) {
+        use venom::producer::PresetEdit;
+        if self.job.is_some() || self.media_import.is_some() {
+            return;
+        }
+        if let Some(doc) = self.document.as_mut() {
+            let status = match &edit {
+                PresetEdit::Save(_) => tr("Preset added. Save the project to keep it."),
+                PresetEdit::Apply(_) => tr("Calibration preset applied"),
+                PresetEdit::Import(_) => tr("Preset imported. Choose Apply to switch."),
+                PresetEdit::Delete(_) => tr("Calibration preset deleted"),
+            };
+            self.status = Some(doc.execute(edit).map(|_| status.to_owned()));
+        }
+    }
+
+    pub(super) fn apply_screen_edit(&mut self, edit: ScreenEdit) {
         let message = match &edit {
-            ScreenEdit::Add(_) => tr("Screen added"),
-            ScreenEdit::Duplicate(_) => tr("Screen duplicated"),
-            ScreenEdit::Update(_) => tr("Screen updated"),
+            ScreenEdit::Add(_) => tr("Projector added"),
+            ScreenEdit::Duplicate(_) => tr("Projector duplicated"),
+            ScreenEdit::SyncColor { .. } => tr("Output colors synchronized"),
+            ScreenEdit::PairBlend { .. } => tr("Blend pair updated"),
+            ScreenEdit::Update(_) | ScreenEdit::CommitDrag(_) | ScreenEdit::Survey(_) => {
+                tr("Projector updated")
+            }
             ScreenEdit::Calibrate { .. } => tr("Screen calibrated"),
             ScreenEdit::Move { .. } => tr("Screen order updated"),
-            ScreenEdit::Delete { .. } => tr("Screen deleted"),
+            ScreenEdit::Delete { .. } => tr("Projector deleted"),
             ScreenEdit::ResizeStage { .. } => tr("Stage resized"),
         };
         let result = self
@@ -185,7 +216,7 @@ impl ProducerApp {
         match result {
             Some(Ok(selected)) => {
                 if let Some(id) = selected {
-                    self.select(SelectionTarget::Output(id), SelectionOrigin::Layout);
+                    self.select(SelectionTarget::Output(id), SelectionOrigin::Stage);
                 }
                 self.status = Some(Ok(message.into()));
             }

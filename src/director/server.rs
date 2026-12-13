@@ -26,7 +26,7 @@ pub fn serve(address: SocketAddr, expected_nodes: Vec<String>, show: Show) -> io
     eprintln!("Director listening on {}", listener.local_addr()?);
 
     for stream in listener.incoming() {
-        if let Err(error) = serve_connection(stream?, &mut director, &clock) {
+        if let Err(error) = serve_connection(stream?, &mut director, &clock, None) {
             eprintln!("Director connection: {error}");
         }
     }
@@ -76,11 +76,20 @@ pub(super) fn serve_connection(
     mut stream: TcpStream,
     director: &mut Director,
     clock: &MonotonicClock,
+    key: Option<&str>,
 ) -> io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
-    let request: Request = read_message(&mut stream)?;
+    let request: Request = if let Some(key) = key {
+        let (provided, request): (String, Request) = read_message(&mut stream)?;
+        if provided != key {
+            return write_message(stream, &Response::Rejected("Access denied".into()));
+        }
+        request
+    } else {
+        read_message(&mut stream)?
+    };
     let response = director.handle(request, clock.now());
     write_message(&mut stream, &response)
 }

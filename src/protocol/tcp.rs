@@ -13,10 +13,21 @@ const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const IO_TIMEOUT: Duration = Duration::from_millis(500);
 
 pub fn exchange(address: SocketAddr, request: &Request) -> io::Result<Response> {
+    exchange_with_key(address, request, None)
+}
+pub fn exchange_with_key(
+    address: SocketAddr,
+    request: &Request,
+    key: Option<&str>,
+) -> io::Result<Response> {
     let mut stream = TcpStream::connect_timeout(&address, IO_TIMEOUT)?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
-    write_message(&mut stream, request)?;
+    if let Some(key) = key {
+        write_message(&mut stream, &(key, request))?
+    } else {
+        write_message(&mut stream, request)?
+    }
     read_message(stream)
 }
 

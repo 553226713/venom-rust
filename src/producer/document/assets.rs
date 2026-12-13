@@ -199,6 +199,17 @@ impl Document {
                     "Media no longer exists",
                 ));
             }
+            if self
+                .project
+                .scene_objects
+                .iter()
+                .any(|o| o.shape.asset_id() == Some(id.as_str()))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    crate::localization::tr("Remove the model from the 3D scene first"),
+                ));
+            }
             let usage = self.project.asset_usage(id);
             if !usage.is_empty() {
                 return Err(io::Error::new(
@@ -443,3 +454,58 @@ fn validate_replacement(
 
 #[cfg(test)]
 mod tests;
+
+impl Document {
+    /// Match content, even if a folder or file was renamed. Never follow
+    /// symlinks outside the folder selected by the editor.
+    pub fn relink_folder(&mut self, folder: &Path) -> io::Result<(usize, usize)> {
+        use std::collections::BTreeMap;
+        self.refresh_assets(true);
+        let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for asset in &self.project.assets {
+            if self
+                .asset_statuses
+                .get(&asset.id)
+                .is_some_and(|s| s.health.has_issue())
+                && let Some(hash) = asset.content.content_id()
+            {
+                missing
+                    .entry(hash.to_owned())
+                    .or_default()
+                    .push(asset.id.clone());
+            }
+        }
+        let mut dirs = vec![folder.to_owned()];
+        let mut matches = vec![];
+        while let Some(dir) = dirs.pop() {
+            if missing.is_empty() {
+                break;
+            }
+            for entry in std::fs::read_dir(dir)? {
+                let entry = entry?;
+                let kind = entry.file_type()?;
+                if kind.is_dir() {
+                    dirs.push(entry.path())
+                } else if kind.is_file()
+                    && let Ok(hash) = crate::asset_manager::sha256(&entry.path())
+                    && let Some(ids) = missing.remove(&hash)
+                {
+                    for id in ids {
+                        matches.push((id, entry.path()));
+                    }
+                    if missing.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+        self.transact(EditLabel::new("Relink media"), None, |project, path| {
+            for (id, source) in &matches {
+                project_file::relink_asset(project, path, id, source)?;
+            }
+            Ok(())
+        })?;
+        self.refresh_assets(true);
+        Ok((matches.len(), missing.values().map(Vec::len).sum()))
+    }
+}

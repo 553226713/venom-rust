@@ -6,7 +6,7 @@ use venom::{
     producer::{CueAction, CueEdit},
 };
 
-use super::ProducerApp;
+use super::{ProducerApp, SettingsDialog, theme};
 use crate::{
     output_routing::display,
     selection::{SelectionOrigin, SelectionTarget},
@@ -14,6 +14,30 @@ use crate::{
 };
 
 impl ProducerApp {
+    pub(super) fn stage_side_panels(&mut self, ui: &mut egui::Ui) {
+        if self.stage.expanded || self.document.is_none() {
+            return;
+        }
+        if self.ribbon.show_media {
+            egui::Panel::left("media")
+                .default_size(300.0)
+                .min_size(250.0)
+                .max_size(340.0)
+                .frame(theme::panel(theme::PANEL, 12, 12))
+                .resizable(true)
+                .show(ui, |ui| self.assets(ui));
+        }
+        if self.ribbon.show_inspector {
+            egui::Panel::right("inspector")
+                .default_size(320.0)
+                .min_size(280.0)
+                .max_size(480.0)
+                .frame(theme::panel(theme::PANEL, 13, 12))
+                .resizable(true)
+                .show(ui, |ui| self.inspector(ui));
+        }
+    }
+
     pub(super) fn draw_stage(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         let stage_enabled = self.job.is_none() && !self.dialog_open(ui.ctx());
         let Some(document) = &mut self.document else {
@@ -23,6 +47,14 @@ impl ProducerApp {
         let selected = (self.timeline_view.selected_ids().len() == 1)
             .then(|| self.timeline_view.selected())
             .flatten();
+        self.stage.selected_projector = match self.selection.primary() {
+            Some(SelectionTarget::Output(id)) => Some(id.clone()),
+            _ => None,
+        };
+        self.stage.scene_selection = match self.selection.primary() {
+            Some(SelectionTarget::SceneObject(id)) => Some(id.clone()),
+            _ => None,
+        };
         let action = self.stage.draw(
             ui,
             document,
@@ -37,11 +69,26 @@ impl ProducerApp {
         );
         let selection_target = self.stage.take_selection();
         match action {
-            Some(StageAction::Screen(edit)) => {
-                self.stage.screen_edited(document.edit_screen(edit));
+            Some(StageAction::Projector(id)) => {
+                self.select(SelectionTarget::Output(id), SelectionOrigin::Stage);
             }
-            Some(StageAction::ResizeStage(edit)) => {
-                self.stage.stage_edited(document.edit_screen(edit));
+            Some(StageAction::DeleteProjector(id)) => {
+                self.ribbon.show_inspector = true;
+                ui.data_mut(|d| {
+                    d.insert_temp(egui::Id::unique(("request-delete-projector", id)), true)
+                });
+            }
+            Some(StageAction::ImportModel) => {
+                self.choose(crate::picker_kind::PickerKind::ImportModel)
+            }
+            Some(StageAction::Scene(edit)) => self.edit_scene(edit),
+            Some(StageAction::SelectScene(id)) => self.select_scene(id),
+            Some(StageAction::Screen(edit)) => {
+                self.apply_screen_edit(*edit);
+            }
+            Some(StageAction::OpenCanvasSettings) => {
+                self.clipboard_target = None;
+                self.settings = Some(SettingsDialog::stage_canvas());
             }
             Some(StageAction::Shape(edit)) => {
                 self.status = Some(
@@ -94,18 +141,16 @@ impl ProducerApp {
             None => {}
         }
         if let Some(target) = selection_target {
-            let origin = match target {
-                SelectionTarget::Output(_) => SelectionOrigin::Layout,
-                SelectionTarget::Surface(_) => SelectionOrigin::Surfaces,
-                _ => SelectionOrigin::Stage,
-            };
-            self.select(target, origin);
+            self.select(target, SelectionOrigin::Surfaces);
         }
         if !matches!(self.selection.primary(), Some(SelectionTarget::Surface(_)))
             && !self.stage.selected_surface_nodes().is_empty()
             && let Some(id) = self.stage.selected_surface_id().map(str::to_owned)
         {
             self.select(SelectionTarget::Surface(id), SelectionOrigin::Surfaces);
+        }
+        if let Some(SelectionTarget::Output(id)) = self.selection.primary() {
+            self.selection.set_point(self.stage.selected_point(id));
         }
         if let Some(SelectionTarget::Surface(id)) = self.selection.primary()
             && self.stage.selected_surface_id() == Some(id.as_str())

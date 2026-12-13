@@ -17,6 +17,7 @@ pub(super) struct Director {
     show: Show,
     current: ScheduledTransport,
     pending: Option<ScheduledTransport>,
+    pub(super) optional: std::collections::BTreeSet<String>,
     nodes: BTreeMap<String, Option<(Duration, NodeReport)>>,
 }
 
@@ -27,6 +28,7 @@ impl Director {
             show,
             current: ScheduledTransport::default(),
             pending: None,
+            optional: Default::default(),
             nodes: expected_nodes
                 .into_iter()
                 .map(|node| (node, None))
@@ -102,13 +104,16 @@ impl Director {
         let report = entry.map(|(_, report)| report);
         let current = report.filter(|report| online && report.session == Some(self.session));
         let ready = current.is_some_and(|report| {
-            report.prepared_revision == Some(self.show.revision)
+            report.output_error.is_none()
+                && report.asset_error.is_none()
+                && report.prepared_revision == Some(self.show.revision)
                 && (self.show.timeline.program.is_none()
                     || (report.supports_program
                         && report.program_revision == Some(self.show.revision)))
                 && self.manifest_ready(report)
         });
         NodeStatus {
+            optional: self.optional.contains(id),
             id: id.into(),
             online,
             ready,
@@ -120,6 +125,8 @@ impl Director {
             assets: current
                 .map(|report| report.assets.clone())
                 .unwrap_or_default(),
+            outputs: current.map(|r| r.outputs.clone()).unwrap_or_default(),
+            peaks: current.and_then(|r| r.peaks),
             output_error: current.and_then(|report| report.output_error.clone()),
         }
     }
@@ -158,7 +165,10 @@ impl Director {
             return Response::Rejected("Stale or out-of-order command sequence".into());
         }
         if matches!(request.command, PlaybackCommand::Play | PlaybackCommand::Go)
-            && self.nodes.keys().any(|id| !self.node_status(id, now).ready)
+            && self
+                .nodes
+                .keys()
+                .any(|id| !self.optional.contains(id) && !self.node_status(id, now).ready)
         {
             return Response::Rejected(
                 "All expected Runners must be ready before Play or GO".into(),

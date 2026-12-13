@@ -59,6 +59,8 @@ pub fn init(args: Vec<String>) -> Result<(), Box<dyn Error>> {
             }],
         }],
         stage: Stage::default(),
+        scene_objects: vec![],
+        calibration_presets: vec![],
         timeline_settings: Default::default(),
     };
     if let Some(source) = source {

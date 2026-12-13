@@ -98,10 +98,10 @@ impl FrameTexture {
     }
 }
 
-fn apply_color(pixels: &mut [u8], lut: [u8; 256]) {
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel[0] = lut[usize::from(pixel[0])];
-        pixel[1] = lut[usize::from(pixel[1])];
-        pixel[2] = lut[usize::from(pixel[2])];
+fn apply_color(pixels: &mut [u8], lut: [[u8; 256]; 3]) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel[0] = lut[0][usize::from(pixel[0])];
+        pixel[1] = lut[1][usize::from(pixel[1])];
+        pixel[2] = lut[2][usize::from(pixel[2])];
     }
 }

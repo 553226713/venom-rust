@@ -47,7 +47,7 @@ fn screen_edits_preserve_identity_and_restore_deleted_cue_targets() {
         .unwrap();
     assert_eq!(document.project().stage.outputs[0].id, duplicate);
     let added = document
-        .edit_screen(ScreenEdit::Add(ScreenEdit::new_screen(
+        .edit_screen(ScreenEdit::Add(ScreenEdit::new_projector(
             &document.project().stage,
         )))
         .unwrap()
@@ -181,5 +181,137 @@ fn each_calibration_drag_gets_its_own_undo_step() {
     assert_eq!(document.project().stage.outputs[0].calibration, Some(first));
     document.undo();
     assert_eq!(document.project().stage.outputs[0].calibration, None);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn pair_tracks_pixel_width_in_both_directions_and_survives_undo_and_reload() {
+    let path = std::env::temp_dir().join(format!("blend-{}.venom.json", uuid::Uuid::new_v4()));
+    let mut project: Project = serde_json::from_str(crate::test_support::DUAL_PROJECTION).unwrap();
+    project.stage.outputs[1].width = NonZeroU32::new(1600).unwrap();
+    project_file::create(&path, &project).unwrap();
+    let mut doc = Document::open(&path).unwrap();
+    doc.edit_screen(ScreenEdit::PairBlend {
+        id: "left".into(),
+        peer: Some("right".into()),
+    })
+    .unwrap();
+    let pair = doc.project().stage.outputs.clone();
+    assert_eq!(pair[0].edge_blend.right, 400.0 / 1920.0);
+    assert_eq!(pair[1].edge_blend.left, 0.25);
+    let mut peer = pair[1].clone();
+    peer.edge_blend.left = 0.15;
+    peer.edge_blend.left_gamma = Some(3.5);
+    doc.edit_screen(ScreenEdit::Update(peer)).unwrap();
+    let updated = &doc.project().stage.outputs[0];
+    assert!((updated.edge_blend.right - 0.125).abs() < 0.00001);
+    assert_eq!(updated.edge_blend.right_gamma, Some(3.5));
+    doc.undo();
+    assert_eq!(doc.project().stage.outputs, pair);
+    doc.redo();
+    doc.save().unwrap();
+    let mut doc = Document::open(&path).unwrap();
+    assert_eq!(
+        doc.project().stage.outputs[0].blend_partner.as_deref(),
+        Some("right")
+    );
+    let mut other = doc.project().stage.outputs[1].clone();
+    other.x = 1600;
+    doc.edit_screen(ScreenEdit::Update(other)).unwrap();
+    assert_eq!(doc.project().stage.outputs[1].edge_blend.left, 0.2);
+    doc.edit_screen(ScreenEdit::Delete {
+        id: "left".into(),
+        move_cues_to_stage: true,
+    })
+    .unwrap();
+    assert!(doc.project().stage.outputs[0].blend_partner.is_none());
+    doc.undo();
+    doc.edit_screen(ScreenEdit::PairBlend {
+        id: "left".into(),
+        peer: None,
+    })
+    .unwrap();
+    assert!(
+        doc.project()
+            .stage
+            .outputs
+            .iter()
+            .all(|o| o.blend_partner.is_none())
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn vertical_pair_is_complementary_and_rejects_unsupported_crops() {
+    use crate::model::{BlendEdge, BlendOverlap};
+    let mut project: Project = serde_json::from_str(crate::test_support::DUAL_PROJECTION).unwrap();
+    let [a, b] = project.stage.outputs.get_disjoint_mut([0, 1]).unwrap();
+    a.height = NonZeroU32::new(600).unwrap();
+    b.height = NonZeroU32::new(580).unwrap();
+    b.x = 0;
+    b.y = 500;
+    let overlap = BlendOverlap::between(a, b).unwrap();
+    assert_eq!(overlap.edge, BlendEdge::Bottom);
+    assert_eq!(BlendOverlap::between(b, a).unwrap().edge, BlendEdge::Top);
+    overlap.sync(&mut a.edge_blend, &mut b.edge_blend, 100.0, 2.2);
+    assert_eq!(a.edge_blend.attenuation([0.5, 1.0]), 0.0);
+    assert_eq!(b.edge_blend.attenuation([0.5, 0.0]), 0.0);
+    for i in 0..=100 {
+        let [first, second] = overlap.weights(a.edge_blend, b.edge_blend, i as f32 / 100.0);
+        assert!((first + second - 1.0).abs() < 0.00001);
+    }
+    b.x = 1;
+    assert!(BlendOverlap::between(a, b).is_none());
+    b.x = 0;
+    b.y = 600;
+    assert!(BlendOverlap::between(a, b).is_none());
+    b.y = 100;
+    let before = project.stage.outputs.clone();
+    assert!(
+        ScreenEdit::PairBlend {
+            id: "left".into(),
+            peer: Some("right".into())
+        }
+        .apply(&mut project)
+        .is_err()
+    );
+    assert_eq!(project.stage.outputs, before);
+}
+
+#[test]
+fn color_sync_is_atomic_undoable_and_preserves_geometry() {
+    let path = std::env::temp_dir().join(format!("color-{}.venom.json", uuid::Uuid::new_v4()));
+    let mut project: Project = serde_json::from_str(crate::test_support::DUAL_PROJECTION).unwrap();
+    let mut extra = project.stage.outputs[1].clone();
+    extra.id = "third".into();
+    extra.black_level.blue = 0.03;
+    extra.edge_blend.bottom = 0.1;
+    extra.calibration = Some(ScreenCalibration::identity());
+    project.stage.outputs.push(extra);
+    let source = &mut project.stage.outputs[0].color;
+    source.temperature = 4200;
+    source.tint = 0.25;
+    source.gains = [1.1, 0.83, 1.0];
+    source.gamma = 1.3;
+    let color = *source;
+    project_file::create(&path, &project).unwrap();
+    let mut doc = Document::open(&path).unwrap();
+    let sync = |target: &str| ScreenEdit::SyncColor {
+        id: "left".into(),
+        targets: vec!["right".into(), target.into()],
+    };
+    assert!(doc.edit_screen(sync("missing")).is_err());
+    assert_eq!(doc.project().stage, project.stage);
+    doc.edit_screen(sync("third")).unwrap();
+    let mut expected = project.stage.clone();
+    for o in &mut expected.outputs {
+        o.color = color;
+    }
+    assert_eq!(doc.project().stage, expected);
+    doc.undo();
+    assert_eq!(doc.project().stage, project.stage);
+    doc.redo();
+    doc.save().unwrap();
+    assert_eq!(Document::open(&path).unwrap().project().stage, expected);
     std::fs::remove_file(path).unwrap();
 }

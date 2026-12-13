@@ -1,7 +1,4 @@
-mod mask_dialog;
-mod shape_workspace;
-
-use eframe::egui::{self, Color32, vec2};
+use eframe::egui::{self, Color32};
 use std::time::Duration;
 use venom::localization::tr;
 
@@ -12,12 +9,9 @@ use venom::{
 };
 
 use super::{
-    layout_canvas::LayoutCanvas,
     selection::{NodeRef, SelectionTarget},
     stage_action::StageAction,
-    stage_placement::StagePlacement,
     stage_preview::StagePreviewRenderer,
-    stage_viewport::StageViewport,
     theme,
 };
 
@@ -34,45 +28,23 @@ pub fn output_color(index: usize) -> Color32 {
 
 #[derive(Default)]
 pub struct StageView {
+    pub(super) expanded: bool,
     preview_renderer: StagePreviewRenderer,
-    mask_preview: crate::shape_mask::OutputMask,
-    layout: bool,
-    next_layout: Option<bool>,
     routing: super::layout_routing::LayoutRouting,
-    screens: super::layout_screens::LayoutScreens,
-    preview_screen: Option<String>,
-    preview_viewport: StageViewport,
-    layout_canvas: LayoutCanvas,
-    placement: StagePlacement,
-    shape_editor: super::shape_editor::ShapeEditor,
-    shape_viewport: StageViewport,
-    stage_setup: Option<super::stage_setup::StageSetup>,
-    editing_surfaces: bool,
-    mask_screen: Option<String>,
+    scene_view: super::scene3d::SceneView,
+
+    pub(super) scene_selection: Option<String>,
+    pub(super) selected_projector: Option<String>,
 }
 
 impl StageView {
     pub fn reset_media(&mut self) {
+        self.expanded = false;
         self.preview_renderer.reset_media();
-        self.screens = Default::default();
-        self.preview_screen = None;
-        self.preview_viewport = StageViewport::default();
-        self.layout_canvas = LayoutCanvas::default();
-        self.placement = StagePlacement::default();
-        self.shape_editor = Default::default();
-        self.shape_viewport = Default::default();
-        self.stage_setup = None;
-        self.editing_surfaces = false;
-        self.mask_screen = None;
-        self.mask_preview = Default::default();
+        self.scene_view = Default::default();
     }
-
     pub fn unsaved_routing(&self, project: &Project) -> bool {
         self.routing.unsaved(project)
-    }
-
-    pub fn modal_open(&self) -> bool {
-        self.layout && (self.screens.modal_open() || self.mask_screen.is_some())
     }
 
     pub fn prepare_binding_save(
@@ -98,81 +70,37 @@ impl StageView {
         self.routing.set_binding(id, target);
     }
 
-    pub fn set_preview_output(&mut self, id: Option<String>) {
-        if self.preview_screen != id {
-            self.preview_screen = id;
-            self.preview_viewport = StageViewport::default();
-        }
+    pub fn set_preview_output(&mut self, id: String) {
+        self.scene_view.projector(id);
     }
-
-    pub fn set_selected_output(&mut self, id: Option<String>) {
-        self.screens.set_selected(id);
-    }
-
     pub fn open_masks(&mut self, id: String) {
-        self.layout = true;
-        self.next_layout = None;
-        self.editing_surfaces = false;
-        self.mask_screen = Some(id);
-        self.shape_editor.suspend();
-        self.shape_viewport = StageViewport::default();
-        self.mask_preview = Default::default();
+        self.scene_view.masks(id);
     }
-
     pub fn take_selection(&mut self) -> Option<SelectionTarget> {
-        if let Some(id) = self.screens.take_selection_event() {
-            return Some(id.map_or(SelectionTarget::Stage, SelectionTarget::Output));
-        }
-        self.shape_editor
+        self.scene_view
+            .shapes
             .take_selection_event()
             .map(SelectionTarget::Surface)
     }
 
+    pub fn selected_point(&self, id: &str) -> Option<crate::calibration_handle::CalibrationHandle> {
+        self.scene_view.selected_point(id)
+    }
     pub fn selected_surface_nodes(&self) -> Vec<NodeRef> {
-        self.shape_editor.selected_nodes()
+        self.scene_view.shapes.selected_nodes()
     }
 
     pub fn selected_surface_id(&self) -> Option<&str> {
-        self.shape_editor.selected_id()
+        self.scene_view.shapes.selected_id()
     }
 
     pub fn clear_surface_nodes(&mut self) {
-        self.shape_editor.clear_nodes();
+        self.scene_view.shapes.clear_nodes();
     }
 
-    pub fn begin_frame(&mut self) {
-        if let Some(layout) = self.next_layout.take() {
-            self.layout = layout;
-            self.shape_editor.suspend();
-            self.mask_screen = None;
-            self.editing_surfaces = false;
-        }
+    pub fn show_scene(&mut self) {
+        self.scene_view.finish_tool();
     }
-
-    pub fn show_preview(&mut self) {
-        self.next_layout = None;
-        self.layout = false;
-        self.mask_screen = None;
-    }
-
-    pub fn show_surfaces(&mut self) {
-        self.show_preview();
-        if !self.editing_surfaces {
-            self.shape_viewport = Default::default();
-        }
-        self.editing_surfaces = true;
-    }
-
-    pub fn screen_edited(&mut self, result: std::io::Result<Option<String>>) {
-        self.screens.edited(result, &mut self.routing);
-    }
-
-    pub fn stage_edited(&mut self, result: std::io::Result<Option<String>>) {
-        if let Some(setup) = &mut self.stage_setup {
-            setup.edited(result);
-        }
-    }
-
     pub fn draw(
         &mut self,
         ui: &mut egui::Ui,
@@ -184,285 +112,76 @@ impl StageView {
     ) -> Option<StageAction> {
         let (audio, x11, editable) = device_ui;
         let frame = draft.as_ref().map_or(position.frame, |(_, frame)| *frame);
-        let preview_screen_missing = self.preview_screen.as_ref().is_some_and(|id| {
-            !document
-                .project()
-                .stage
-                .outputs
-                .iter()
-                .any(|output| &output.id == id)
-        });
-        let mask_screen_missing = self.mask_screen.as_ref().is_some_and(|id| {
-            !document
-                .project()
-                .stage
-                .outputs
-                .iter()
-                .any(|out| &out.id == id)
-        });
-        if preview_screen_missing {
-            self.preview_screen = None;
-        }
-        if mask_screen_missing {
-            self.mask_screen = None;
-        }
-        let stage = &document.project().stage;
-        let stage_size = (stage.width, stage.height);
-        let mut stage_edit = None;
-        ui.horizontal(|ui| {
-            ui.set_min_height(27.0);
-            ui.label(theme::title(tr("Stage")));
-            let preview = !self.layout && !self.editing_surfaces;
-            if ui.selectable_label(preview, tr("Preview")).clicked() {
-                self.next_layout = None;
-                self.layout = false;
-                self.editing_surfaces = false;
-                self.shape_editor.suspend();
-                self.mask_screen = None;
-                ui.ctx().request_repaint();
-            }
-            if ui.selectable_label(self.layout, tr("Layout")).clicked() {
-                self.next_layout = None;
-                self.layout = true;
-                self.editing_surfaces = false;
-                self.shape_editor.suspend();
-                self.mask_screen = None;
-                ui.ctx().request_repaint();
-            }
-            if ui
-                .selectable_label(
-                    !self.layout && self.editing_surfaces,
-                    tr("Projection surfaces"),
-                )
-                .clicked()
-            {
-                self.next_layout = None;
-                self.layout = false;
-                if !self.editing_surfaces {
-                    self.shape_viewport = Default::default();
-                }
-                self.editing_surfaces = true;
-                self.shape_editor.suspend();
-                self.mask_screen = None;
-                ui.ctx().request_repaint();
-            }
-            if !self.layout && self.editing_surfaces {
-                self.shape_viewport.toolbar(ui);
-            } else if self.layout {
-                self.layout_canvas.viewport.toolbar(ui);
-            } else {
-                self.preview_viewport.toolbar(ui);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let stage_setup = &mut self.stage_setup;
-                let response = ui.button(theme::mono(format!(
-                    "{} ▾",
-                    venom::localization::message(
-                        "Stage canvas · {width} × {height} px",
-                        &[("width", &stage_size.0), ("height", &stage_size.1)],
-                    )
-                )));
-                egui::Popup::menu(&response)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| {
-                        ui.set_min_width(300.0);
-                        stage_edit = stage_setup
-                            .get_or_insert_with(|| super::stage_setup::StageSetup::new(stage))
-                            .draw_editor(ui, stage);
-                    });
-                if !self.layout {
-                    ui.label(theme::mono(format!(
-                        "{} · {}",
-                        if position.go_armed {
-                            tr("GO armed").to_owned()
-                        } else if position.state == venom::playback::PlaybackState::WaitingForGo {
-                            tr("Waiting for GO").to_owned()
-                        } else {
-                            tr(&format!("{:?}", position.state)).to_owned()
-                        },
-                        venom::localization::message("Frame {frame}", &[("frame", &frame)])
-                    )));
-                }
-            });
-        });
-        if let Some(edit) = stage_edit {
-            return Some(StageAction::ResizeStage(edit));
-        }
         let project = document.project();
         let stage = &project.stage;
-        let shapes_editable = editable
+        self.routing.update(project, x11);
+        if x11 {
+            ui.ctx().request_repaint_after(Duration::from_secs(2));
+        }
+        let mut settings = false;
+        ui.horizontal_wrapped(|ui| {
+            let compact = ui.available_width() < 565.;
+            let mut options = |ui: &mut egui::Ui| {
+                audio.button(ui);
+                settings = ui
+                    .add_enabled(
+                        editable,
+                        egui::Button::new(theme::mono(format!(
+                            "{} × {} px",
+                            stage.width, stage.height
+                        ))),
+                    )
+                    .on_hover_text(tr("Stage setup"))
+                    .clicked();
+            };
+            if compact {
+                ui.menu_button(tr("Stage"), &mut options);
+            } else {
+                ui.label(theme::title(tr("Stage")));
+                options(ui);
+            }
+            let label = if self.expanded {
+                tr("Restore layout")
+            } else {
+                tr("Expand stage")
+            };
+            if ui
+                .selectable_label(self.expanded, label)
+                .on_hover_text(format!("{label}  F11"))
+                .clicked()
+            {
+                self.expanded = !self.expanded;
+            }
+            self.scene_view
+                .view_controls(ui, self.scene_selection.is_some());
+            if ui.available_width() > 100. {
+                ui.label(theme::mono(venom::localization::message(
+                    "Frame {frame}",
+                    &[("frame", &frame)],
+                )));
+            }
+        });
+        if settings {
+            return Some(StageAction::OpenCanvasSettings);
+        }
+        let can_edit = editable
             && draft.is_none()
             && position.state != venom::playback::PlaybackState::Playing;
-        if !self.layout && self.editing_surfaces {
-            return self.draw_shapes(
-                ui,
-                document,
-                (frame, solo),
-                (None, selected),
-                shapes_editable,
-            );
-        }
-        if self.layout {
-            self.routing.update(project, x11);
-            if x11 {
-                ui.ctx().request_repaint_after(Duration::from_secs(2));
-            }
-            let layout_editable = editable && !self.modal_open();
-            let layout_frames = self.preview_renderer.frames(
-                document,
-                frame,
-                draft.as_ref().map_or(&[], |(cues, _)| cues.as_slice()),
-                solo,
-            );
-            let edit = ui
-                .horizontal_top(|ui| {
-                    let sidebar = (ui.available_width() * 0.22).clamp(180.0, 245.0);
-                    let height = ui.available_height();
-                    let edit = ui
-                        .allocate_ui_with_layout(
-                            vec2(sidebar, height),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                ui.set_width(sidebar);
-                                ui.add_enabled_ui(layout_editable, |ui| {
-                                    self.screens.draw(ui, project, &mut self.routing)
-                                })
-                                .inner
-                            },
-                        )
-                        .inner;
-                    ui.separator();
-                    let canvas_enabled = layout_editable && !self.modal_open();
-                    let canvas_edit = self.layout_canvas.draw(
-                        ui,
-                        stage,
-                        &mut self.screens,
-                        &self.routing,
-                        canvas_enabled,
-                        &mut self.preview_renderer,
-                        &layout_frames,
-                        [stage.width.get() as usize, stage.height.get() as usize],
-                    );
-                    if let Some(id) = self.screens.preview.take() {
-                        self.preview_screen = Some(id);
-                        self.preview_viewport = StageViewport::default();
-                        self.next_layout = Some(false);
-                        ui.ctx().request_repaint();
-                    }
-                    edit.or(canvas_edit)
-                })
-                .inner;
-            if let Some(output) = self
-                .mask_screen
-                .as_ref()
-                .and_then(|id| stage.outputs.iter().find(|screen| &screen.id == id))
-            {
-                return self.draw_mask_dialog(ui.ctx(), document, (frame, solo), output, editable);
-            }
-            edit.or_else(|| self.screens.dialogs(ui.ctx(), project, &self.routing))
-                .map(StageAction::Screen)
-        } else {
-            ui.horizontal(|ui| {
-                if !stage.outputs.is_empty() {
-                    let previous = self.preview_screen.clone();
-                    let name = self
-                        .preview_screen
-                        .as_ref()
-                        .and_then(|id| stage.outputs.iter().find(|screen| &screen.id == id))
-                        .map_or_else(
-                            || tr("Full stage (source)").to_owned(),
-                            |screen| {
-                                venom::localization::message(
-                                    "Output · {name}",
-                                    &[("name", &screen.display_name())],
-                                )
-                            },
-                        );
-                    ui.label(tr("View"));
-                    egui::ComboBox::from_id_salt("stage-preview-screen")
-                        .selected_text(name)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.preview_screen,
-                                None,
-                                tr("Full stage (source)"),
-                            );
-                            for screen in &stage.outputs {
-                                ui.selectable_value(
-                                    &mut self.preview_screen,
-                                    Some(screen.id.clone()),
-                                    venom::localization::message(
-                                        "Output · {name}",
-                                        &[("name", &screen.display_name())],
-                                    ),
-                                );
-                            }
-                        })
-                        .response
-                        .on_hover_text(tr(
-                            "Source stage shows the uncalibrated master canvas. Output views apply one screen's geometry, test pattern, blend and color.",
-                        ));
-                    if self.preview_screen != previous {
-                        self.preview_viewport = StageViewport::default();
-                    }
-                }
-                audio.button(ui);
-            });
-            let output = self
-                .preview_screen
-                .as_ref()
-                .and_then(|id| stage.outputs.iter().find(|screen| &screen.id == id));
-            let editable = editable
-                && draft.is_none()
-                && position.state != venom::playback::PlaybackState::Playing;
-            if let Some((painter, canvas, scale, response)) = self.preview_viewport.draw(
-                ui,
-                stage,
-                output,
-                (false, !editable, self.placement.dragging()),
-            ) && painter.clip_rect().is_positive()
-            {
-                let mut frames = self.preview_renderer.frames(
-                    document,
-                    frame,
-                    draft.as_ref().map_or(&[], |(cues, _)| cues.as_slice()),
-                    solo,
-                );
-                let action = self.placement.interact(
-                    &response,
-                    (canvas, scale),
-                    project,
-                    &mut frames,
-                    selected,
-                    editable && !self.preview_viewport.panning(),
-                );
-                let painted_selected = if let Some(StageAction::Select(id)) = &action {
-                    id.as_deref()
-                } else {
-                    selected
-                };
-                let pixels = [stage.width.get() as usize, stage.height.get() as usize];
-                self.preview_renderer.draw(
-                    &painter, canvas, scale, &frames, output, pixels, true, true, true,
-                );
-                if editable {
-                    self.placement.paint(
-                        &painter,
-                        (canvas, scale),
-                        project,
-                        &frames,
-                        painted_selected,
-                    );
-                }
-                if editable
-                    && let Some(drop) = StagePlacement::media_drop(&painter, canvas, scale, project)
-                {
-                    return Some(drop);
-                }
-                action
-            } else {
-                None
-            }
-        }
+        let frames = self.preview_renderer.frames(
+            document,
+            frame,
+            draft.as_ref().map_or(&[], |(cues, _)| cues.as_slice()),
+            solo,
+        );
+        self.scene_view.draw(
+            ui,
+            document,
+            self.scene_selection.as_deref(),
+            self.selected_projector.as_deref(),
+            can_edit,
+            (&mut self.preview_renderer, frames),
+            &self.routing,
+            selected,
+        )
     }
 }

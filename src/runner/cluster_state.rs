@@ -17,16 +17,70 @@ use super::{
 
 #[derive(Default)]
 pub(super) struct ClusterState {
+    staged: Option<Box<ClusterState>>,
+    pub(super) peaks: Option<[u8; 2]>,
+    pub(super) preparing_projection: bool,
     snapshot: Option<ClusterSnapshot>,
     clock: Option<ClockSample>,
     last_time: Duration,
     pub(super) connected: bool,
     media: MediaCatalog,
     rejection: Option<String>,
+    pub(super) outputs: Vec<String>,
+    pub(super) program_outputs: Vec<String>,
     pub(super) output_error: Option<String>,
 }
 
 impl ClusterState {
+    pub(super) fn session(&self) -> Option<u64> {
+        self.snapshot.as_ref().map(|s| s.session)
+    }
+    pub(super) fn incoming(&mut self) -> &mut Self {
+        match self.staged {
+            Some(ref mut next) => next,
+            None => self,
+        }
+    }
+    pub(super) fn staging(&mut self) -> Option<&mut Self> {
+        self.staged.as_deref_mut()
+    }
+    pub(super) fn route(
+        &mut self,
+        snapshot: ClusterSnapshot,
+        sample: ClockSample,
+        switching: bool,
+        outputs: Vec<String>,
+    ) {
+        if switching && self.session().is_some_and(|s| s != snapshot.session) {
+            if self
+                .staged
+                .as_ref()
+                .is_none_or(|s| s.session() != Some(snapshot.session))
+            {
+                self.staged = Some(Box::default());
+            }
+            let next = self.incoming();
+            next.program_outputs = outputs;
+            next.receive(snapshot, sample);
+        } else {
+            if let Some(next) = self.staged.take()
+                && next.session() == Some(snapshot.session)
+            {
+                *self = *next;
+            }
+            self.program_outputs = outputs;
+            self.receive(snapshot, sample);
+        }
+    }
+    // Keep the previous scene and audio alive until the Director's scheduled cut.
+    pub(super) fn activate_due(&mut self, now: Instant) {
+        if let Some(next) = self.staged.as_mut() {
+            next.update_time(now);
+            if next.playback().is_some_and(|(sequence, _)| sequence > 0) {
+                *self = *self.staged.take().unwrap();
+            }
+        }
+    }
     pub(super) fn receive(&mut self, mut snapshot: ClusterSnapshot, sample: ClockSample) {
         let new_session = self
             .snapshot
@@ -60,6 +114,19 @@ impl ClusterState {
             .as_ref()
             .is_none_or(|old| old.show.timeline != snapshot.show.timeline)
         {
+            self.preparing_projection =
+                snapshot
+                    .show
+                    .timeline
+                    .program
+                    .as_ref()
+                    .is_some_and(|program| {
+                        program
+                            .stage
+                            .outputs
+                            .iter()
+                            .any(|o| o.projector.as_ref().is_some_and(|p| p.enabled))
+                    });
             self.media.refresh(&snapshot.show.timeline);
         }
         self.snapshot = Some(snapshot);
@@ -89,7 +156,10 @@ impl ClusterState {
             session: snapshot.map(|snapshot| snapshot.session),
             prepared_revision: snapshot
                 .filter(|_| {
-                    self.media.missing().is_none() && asset_error.is_none() && manifest_ready
+                    !self.preparing_projection
+                        && self.media.ready()
+                        && asset_error.is_none()
+                        && manifest_ready
                 })
                 .map(|snapshot| snapshot.show.revision),
             applied_sequence: playback.map(|(sequence, _)| sequence),
@@ -98,6 +168,8 @@ impl ClusterState {
             asset_error,
             manifest_digest: manifest.map(|manifest| manifest.digest.clone()),
             assets,
+            outputs: self.outputs.clone().into_boxed_slice(),
+            peaks: self.peaks.take(),
             output_error: self.output_error.clone(),
             supports_program: true,
             program_revision: snapshot
@@ -160,11 +232,23 @@ impl ClusterState {
             })
             .collect();
             Some(ClusterScene {
+                models: program
+                    .assets
+                    .iter()
+                    .filter_map(|(id, asset)| {
+                        let key = MediaKey::new(asset, None)?;
+                        let PreparedMedia::Model(model) = self.media.loaded.get(&key)? else {
+                            return None;
+                        };
+                        Some((id.clone(), model.clone()))
+                    })
+                    .collect(),
                 program: program.clone(),
                 layers,
             })
         });
         ClusterView {
+            session: self.session(),
             connected: self.connected,
             playback,
             expects_media: legacy_key.is_some(),
@@ -175,7 +259,16 @@ impl ClusterState {
         }
     }
 
-    pub(super) fn missing_media(&self) -> Option<MediaKey> {
+    pub(super) fn missing_media(&mut self) -> Option<(MediaKey, bool)> {
+        self.update_time(Instant::now());
+        if let Some(s) = &self.snapshot {
+            let frame = s.playback_at(self.last_time).1.frame;
+            let pending = s
+                .pending
+                .filter(|p| p.effective_at > self.last_time)
+                .map(|p| s.playback_at(p.effective_at).1.frame);
+            self.media.seek(&s.show.timeline, frame, pending);
+        }
         self.media.missing()
     }
 
@@ -217,5 +310,46 @@ impl ClusterState {
         self.snapshot
             .as_ref()
             .map(|snapshot| snapshot.playback_at(self.last_time))
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+    use crate::{model::Show, protocol::ScheduledTransport};
+
+    fn snapshot(session: u64) -> ClusterSnapshot {
+        ClusterSnapshot {
+            session,
+            show: Show::test_pattern(),
+            current: Default::default(),
+            pending: None,
+            server_time: Duration::ZERO,
+        }
+    }
+    #[test]
+    fn staged_scene_survives_until_the_scheduled_cut_and_cancel_keeps_old_session() {
+        let mut state = ClusterState::default();
+        let now = Instant::now();
+        let sample = ClockSample::new(now, now, Duration::ZERO);
+        state.route(snapshot(1), sample, false, vec!["old".into()]);
+        state.route(snapshot(2), sample, true, vec!["candidate".into()]);
+        assert_eq!(state.incoming().session(), Some(2));
+        assert_eq!(state.session(), Some(1));
+        state.route(snapshot(1), sample, false, vec![]);
+        assert!(state.staging().is_none());
+        assert_eq!(state.session(), Some(1));
+        let mut next = snapshot(3);
+        next.pending = Some(ScheduledTransport {
+            sequence: 1,
+            effective_at: Duration::from_millis(300),
+            ..Default::default()
+        });
+        state.route(next, sample, true, vec!["new".into()]);
+        state.activate_due(now + Duration::from_millis(299));
+        assert_eq!(state.session(), Some(1));
+        state.activate_due(now + Duration::from_millis(300));
+        assert_eq!(state.session(), Some(3));
+        assert_eq!(state.program_outputs, ["new"]);
     }
 }

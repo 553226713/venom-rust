@@ -11,7 +11,11 @@ use venom::{
     producer::ShapeEdit,
 };
 
-use crate::{selection::NodeRef, theme};
+use crate::{
+    dialog::{ConfirmAction, ConfirmDialog},
+    selection::NodeRef,
+    theme,
+};
 pub use coordinates::Coordinates;
 use coordinates::{box_corners, handle};
 use drag::ShapeDrag;
@@ -71,7 +75,12 @@ impl ShapeEditor {
         self.drag.is_some() || self.pen_start.is_some()
     }
 
+    pub fn confirming_delete(&self) -> bool {
+        self.delete.is_some()
+    }
+
     pub fn suspend(&mut self) {
+        self.delete = None;
         self.drag = None;
         self.draft = None;
         self.pen = None;
@@ -130,7 +139,7 @@ impl ShapeEditor {
         }
     }
 
-    pub fn sidebar(
+    pub fn toolbar(
         &mut self,
         ui: &mut egui::Ui,
         shapes: &[ProjectionShape],
@@ -141,6 +150,7 @@ impl ShapeEditor {
         if self.selected(shapes).is_none() && self.drag.is_none() {
             self.nodes.clear();
             self.selected = None;
+            self.delete = None;
         }
         let mut result = None;
         ui.add_enabled_ui(editable, |ui| {
@@ -168,28 +178,30 @@ impl ShapeEditor {
                     "Click for corners, drag for curves, click the start to close.",
                 ));
             }
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .id_salt("shape-list")
-                .max_height(150.0)
-                .show(ui, |ui| {
-                    for shape in shapes {
-                        if ui
-                            .add(
-                                egui::Button::selectable(
-                                    self.selected.as_ref() == Some(&shape.id),
-                                    &shape.name,
+            if !shapes.is_empty() {
+                ui.menu_button(
+                    self.selected(shapes)
+                        .map_or(tr("Shape"), |s| s.name.as_str()),
+                    |ui| {
+                        for shape in shapes {
+                            if ui
+                                .add(
+                                    egui::Button::selectable(
+                                        self.selected.as_ref() == Some(&shape.id),
+                                        &shape.name,
+                                    )
+                                    .truncate(),
                                 )
-                                .truncate(),
-                            )
-                            .clicked()
-                        {
-                            self.suspend();
-                            self.select(shape.id.clone());
+                                .clicked()
+                            {
+                                self.suspend();
+                                self.select(shape.id.clone());
+                                ui.close();
+                            }
                         }
-                    }
-                });
-            ui.separator();
+                    },
+                );
+            }
             if let Some(shape) = self.selected(shapes) {
                 self.nodes.retain(|&(path, index)| {
                     shape
@@ -204,12 +216,10 @@ impl ShapeEditor {
                     .filter(|draft| self.drag.is_none() && draft.id == shape.id)
                     .unwrap_or(shape)
                     .clone();
-                ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut self.edit_nodes, false, tr("Shape"));
-                    ui.selectable_value(&mut self.edit_nodes, true, tr("Nodes"));
-                });
+                ui.selectable_value(&mut self.edit_nodes, false, tr("Shape"));
+                ui.selectable_value(&mut self.edit_nodes, true, tr("Nodes"));
                 let mut save = false;
-                ui.push_id(&shape.id, |ui| {
+                ui.menu_button(tr("Properties"), |ui| {
                     let mut name = ui.data_mut(|data| {
                         data.get_temp::<String>(ui.scope_id())
                             .unwrap_or_else(|| shape.name.clone())
@@ -217,7 +227,7 @@ impl ShapeEditor {
                     let response = ui.add_enabled(
                         !shape.locked,
                         egui::TextEdit::singleline(&mut name)
-                            .desired_width(ui.available_width())
+                            .desired_width(96.)
                             .hint_text(tr("Name")),
                     );
                     if response.has_focus() {
@@ -251,11 +261,6 @@ impl ShapeEditor {
                             self.pen = Some(Vec::new());
                             self.append_hole = true;
                         }
-                        if self.edit_nodes && !self.nodes.is_empty() {
-                            ui.weak(tr(
-                                "Edit selected node positions and handles in the Inspector.",
-                            ));
-                        }
                         if ui.button(tr("Delete shape…")).clicked() {
                             self.delete = Some(shape.id.clone());
                         }
@@ -266,24 +271,27 @@ impl ShapeEditor {
                     result = self.save(changed);
                 }
                 if self.delete.as_ref() == Some(&shape.id) {
-                    ui.separator();
-                    ui.label(message(
-                        "Delete shape? Referenced cues: {count}",
-                        &[("count", &users(&shape.id))],
-                    ));
-                    ui.horizontal(|ui| {
-                        if ui.button(tr("Delete")).clicked() {
+                    let choice = ConfirmDialog::new(
+                        ("shape-editor-delete", &self.output, &shape.id),
+                        tr("Delete shape"),
+                        message(
+                            "Delete shape? Referenced cues: {count}",
+                            &[("count", &users(&shape.id))],
+                        ),
+                    )
+                    .primary(tr("Delete"))
+                    .danger()
+                    .show(ui.ctx());
+                    if let Some(choice) = choice {
+                        self.delete = None;
+                        if choice == ConfirmAction::Primary {
                             result = Some(ShapeEdit::Delete {
                                 output: self.output.clone(),
                                 id: shape.id.clone(),
                             });
-                            self.delete = None;
                             self.nodes.clear();
                         }
-                        if ui.button(tr("Cancel")).clicked() {
-                            self.delete = None;
-                        }
-                    });
+                    }
                 }
             }
             if let Some(error) = &self.error {

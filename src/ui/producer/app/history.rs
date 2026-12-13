@@ -6,6 +6,7 @@ use venom::{
 };
 
 use super::ProducerApp;
+use crate::dialog::BaseDialog;
 
 impl ProducerApp {
     pub(super) fn history_step(&mut self, direction: HistoryDirection) {
@@ -40,41 +41,34 @@ impl ProducerApp {
             return;
         };
 
-        let mut open = self.history_open;
-        let mut jump = None;
-        egui::Window::new(tr("Edit history"))
-            .open(&mut open)
-            .default_width(340.0)
-            .default_height(420.0)
-            .resizable(true)
-            .show(ctx, |ui| {
-                ui.label(tr("Click a step to move the document to that revision."));
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let base_label = if base == 0 {
-                            tr("Initial state")
-                        } else {
-                            tr("Oldest retained state")
-                        };
-                        if ui.selectable_label(current == base, base_label).clicked() {
-                            jump = Some(base);
-                        }
-                        for item in &items {
-                            let label = message(
-                                "{index}. {action}",
-                                &[("index", &item.index), ("action", &item.label.render())],
-                            );
-                            if ui.selectable_label(current == item.index, label).clicked() {
-                                jump = Some(item.index);
-                            }
-                        }
-                    });
+        let modal = BaseDialog::new("edit-history", tr("Edit history"))
+            .subtitle(tr("Click a step to move the document to that revision."))
+            .width(340.0)
+            .show_scrollable(ctx, 420.0, |ui| {
+                ui.collapsing(tr("Saved backups"), |ui| self.backups(ui));
+                let mut jump = None;
+                let base_label = if base == 0 {
+                    tr("Initial state")
+                } else {
+                    tr("Oldest retained state")
+                };
+                if ui.selectable_label(current == base, base_label).clicked() {
+                    jump = Some(base);
+                }
+                for item in &items {
+                    let label = message(
+                        "{index}. {action}",
+                        &[("index", &item.index), ("action", &item.label.render())],
+                    );
+                    if ui.selectable_label(current == item.index, label).clicked() {
+                        jump = Some(item.index);
+                    }
+                }
+                jump
             });
-        self.history_open = open;
+        self.history_open &= !modal.closed;
 
-        if let Some(index) = jump
+        if let Some(index) = modal.inner
             && let Some(outcome) = self
                 .document
                 .as_mut()

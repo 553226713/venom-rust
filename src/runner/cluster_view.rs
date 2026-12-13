@@ -7,6 +7,7 @@ use crate::media::VideoFrame;
 use super::cluster_scene::ClusterScene;
 
 pub struct ClusterView {
+    pub session: Option<u64>,
     pub connected: bool,
     pub playback: Option<PlaybackSnapshot>,
     pub expects_media: bool,

@@ -19,6 +19,12 @@ impl MediaKey {
                 asset: asset.clone(),
                 decoder: decoder.map(|(track, cue)| (track, cue % 2)),
             }),
+            AssetRef::File { extension, .. } if matches!(extension.as_str(), "glb" | "obj") => {
+                Some(Self {
+                    asset: asset.clone(),
+                    decoder: None,
+                })
+            }
             AssetRef::File { .. } => None,
         }
     }

@@ -11,7 +11,7 @@ use venom::{
     producer::Document,
 };
 
-use super::theme;
+use super::{live_panel::LivePanel, theme};
 use tab::RibbonTab;
 
 pub use command::RibbonCommand;
@@ -46,7 +46,7 @@ impl Ribbon {
         position: PlaybackSnapshot,
         selected: Option<&MediaCue>,
         selected_count: usize,
-        (enabled, dirty): (bool, bool),
+        (enabled, dirty, live): (bool, bool, &LivePanel),
     ) -> Option<RibbonCommand> {
         self.tabs(ui, document, dirty);
         let mut activated = None;
@@ -186,17 +186,45 @@ impl Ribbon {
                             RibbonCommand::Stop,
                             can_preview && position.state != PlaybackState::Stopped,
                         ),
+                        (RibbonCommand::Go, can_preview),
                     ],
                     &mut activated,
                 );
                 ui.separator();
                 commands(
                     ui,
-                    tr("Programme"),
+                    tr("Live playback"),
                     &[
-                        (RibbonCommand::Go, can_preview),
-                        (RibbonCommand::Sections, has_project),
-                        (RibbonCommand::LivePlayback, has_project),
+                        if live.active() {
+                            (
+                                RibbonCommand::LiveResume,
+                                live.can_send()
+                                    && matches!(
+                                        live.state(),
+                                        Some(
+                                            PlaybackState::Paused
+                                                | PlaybackState::Stopped
+                                                | PlaybackState::Ended
+                                        )
+                                    ),
+                            )
+                        } else {
+                            (RibbonCommand::LivePlayback, can_preview)
+                        },
+                        (
+                            RibbonCommand::LivePause,
+                            live.can_send() && live.state() == Some(PlaybackState::Playing),
+                        ),
+                        (RibbonCommand::LiveStop, live.active()),
+                        (
+                            RibbonCommand::LiveGo,
+                            live.can_send()
+                                && matches!(
+                                    live.state(),
+                                    Some(PlaybackState::Playing | PlaybackState::WaitingForGo)
+                                ),
+                        ),
+                        (RibbonCommand::LiveSettings, true),
                     ],
                     &mut activated,
                 );
@@ -205,7 +233,7 @@ impl Ribbon {
                 commands(
                     ui,
                     tr("Stage"),
-                    &[(RibbonCommand::Surfaces, has_project)],
+                    &[(RibbonCommand::StageScene, has_project)],
                     &mut activated,
                 );
             }
@@ -314,8 +342,12 @@ fn command_button(
 ) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| {
         let width = match command {
-            RibbonCommand::Surfaces => 126.0,
-            RibbonCommand::ResetLayout => 95.0,
+            RibbonCommand::StageScene => 126.0,
+            RibbonCommand::LiveSettings | RibbonCommand::ResetLayout => 95.0,
+            RibbonCommand::LivePlayback
+            | RibbonCommand::LiveResume
+            | RibbonCommand::LivePause
+            | RibbonCommand::LiveStop => 78.,
             _ => 65.0,
         };
         let (rect, response) = ui.allocate_exact_size(vec2(width, 54.0), Sense::click());

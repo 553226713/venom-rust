@@ -111,8 +111,10 @@ impl StagePlacement {
             }
         }
         if let Some(drag) = self.drag.as_mut() {
-            let (pointer, snap) =
-                ctx.input(|input| (input.pointer.interact_pos(), !input.modifiers.alt));
+            let (pointer, snap) = (
+                crate::scene3d::drag_position(response),
+                ctx.input(|input| !input.modifiers.alt),
+            );
             if let Some(pointer) = pointer {
                 drag.update(pointer, &project.stage, snap);
                 ctx.set_cursor_icon(drag.handle.cursor());

@@ -5,6 +5,7 @@ pub enum OutputTestPattern {
     Crosshair,
     ColorBars,
     White,
+    Black,
     GraySteps,
     GrayGradient,
     Checkerboard,

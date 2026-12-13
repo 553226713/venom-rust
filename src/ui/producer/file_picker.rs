@@ -10,6 +10,17 @@ pub fn pick_files(kind: &PickerKind, directory: &Path, frame: &eframe::Frame) ->
         .set_title(kind.title());
 
     match kind {
+        PickerKind::ImportPreset => dialog
+            .add_filter(tr("Calibration presets"), &["json"])
+            .pick_file()
+            .into_iter()
+            .collect(),
+        PickerKind::ExportPreset(_) => dialog
+            .add_filter(tr("Calibration presets"), &["json"])
+            .set_file_name("setup.calibration.json")
+            .save_file()
+            .into_iter()
+            .collect(),
         PickerKind::NewProject => dialog
             .pick_folder()
             .and_then(project_in_folder)
@@ -17,6 +28,11 @@ pub fn pick_files(kind: &PickerKind, directory: &Path, frame: &eframe::Frame) ->
             .collect(),
         PickerKind::OpenProject => dialog
             .add_filter(tr("Venom projects"), &["json"])
+            .pick_file()
+            .into_iter()
+            .collect(),
+        PickerKind::ImportModel => dialog
+            .add_filter(tr("Import 3D model"), &["glb", "obj"])
             .pick_file()
             .into_iter()
             .collect(),

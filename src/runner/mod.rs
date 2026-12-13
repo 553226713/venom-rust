@@ -10,9 +10,11 @@ mod cluster_layer;
 mod cluster_scene;
 mod cluster_state;
 mod cluster_view;
+mod download;
 mod media_catalog;
 mod media_key;
 mod media_preloader;
+mod media_window;
 mod node;
 mod prepared_media;
 #[cfg(test)]

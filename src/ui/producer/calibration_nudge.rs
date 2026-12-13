@@ -63,10 +63,12 @@ mod tests {
 
     fn output(calibration: ScreenCalibration) -> StageOutput {
         StageOutput {
+            projector: None,
             calibration: Some(calibration),
             test_pattern: None,
             masks: Vec::new(),
             edge_blend: Default::default(),
+            blend_partner: None,
             black_level: Default::default(),
             color: Default::default(),
             rotation: Default::default(),

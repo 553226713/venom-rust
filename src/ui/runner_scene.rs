@@ -8,7 +8,6 @@ use venom::{
 use super::{
     frame_texture::FrameTexture,
     layer_geometry::LayerGeometry,
-    output_warp::OutputWarp,
     scene_blend::{BlendImage, SceneBlend, draw_output_finish},
     scene_geometry::fit_stage,
     test_pattern::TestPatternTexture,
@@ -16,6 +15,7 @@ use super::{
 
 #[derive(Default)]
 pub struct RunnerScene {
+    pub projections: std::sync::Arc<std::sync::Mutex<crate::projection::Projections>>,
     blend: SceneBlend,
     textures: Vec<FrameTexture>,
     masks: crate::shape_mask::OutputMask,
@@ -43,7 +43,20 @@ impl RunnerScene {
         let painter = ui.painter_at(viewport);
         painter.rect_filled(viewport, 0, Color32::BLACK);
         let (canvas, view, scale) = fit_stage(viewport, &scene.program.stage, output);
-        let warp = output.and_then(|output| OutputWarp::new(output, view));
+
+        let warp = if let Some(o) = output {
+            let Ok(w) = self
+                .projections
+                .lock()
+                .unwrap()
+                .warp(o, view, &painter, false)
+            else {
+                return;
+            };
+            w
+        } else {
+            None
+        };
         let painter = painter.with_clip_rect(view);
         self.textures
             .resize_with(scene.layers.len(), FrameTexture::default);
@@ -86,14 +99,14 @@ impl RunnerScene {
                 );
                 continue;
             }
-            if let Some(shape) = &layer.surface {
+            if layer.surface.is_some() || warp.as_ref().is_some_and(|w| w.projection.is_some()) {
                 self.blend.draw(
                     &painter,
                     [geometry; 2],
                     index,
                     [blend_image(&layer.content), BlendImage::Transparent],
                     [layer.gain, 0.0],
-                    ([Some(shape), None], canvas, pixels),
+                    ([layer.surface.as_ref(), None], canvas, pixels),
                     warp.as_ref(),
                     color,
                 );

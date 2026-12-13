@@ -250,7 +250,22 @@ impl AssetPublisher {
                 format!("Published revision {revision} is incomplete"),
             ));
         }
-        let show: Show = read_json(&directory.join("show.json"))?;
+        let publication = self.publication(revision)?;
+        let bytes = fs::read(directory.join("show.json"))?;
+        let mut package = Sha256::new();
+        package.update(b"show\0");
+        package.update(&bytes);
+        package.update(b"manifest\0");
+        package.update(fs::read(directory.join("manifest.json"))?);
+        if publication.revision != revision
+            || format!("{:x}", package.finalize()) != publication.package_digest
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Publication checksum mismatch: {revision}"),
+            ));
+        }
+        let show: Show = serde_json::from_slice(&bytes)?;
         if show.revision != revision {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,

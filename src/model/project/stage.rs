@@ -14,6 +14,12 @@ pub struct Stage {
 
 impl Stage {
     pub fn contains(&self, output: &StageOutput) -> bool {
+        if output.projector.as_ref().is_some_and(|p| p.enabled) {
+            return output.width.get() <= 16384
+                && output.height.get() <= 16384
+                && output.x.checked_add(output.width.get()).is_some()
+                && output.y.checked_add(output.height.get()).is_some();
+        }
         u64::from(output.x) + u64::from(output.width.get()) <= u64::from(self.width.get())
             && u64::from(output.y) + u64::from(output.height.get()) <= u64::from(self.height.get())
     }

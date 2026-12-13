@@ -80,6 +80,7 @@ mod tests {
             effects: Default::default(),
         };
         let program = Arc::new(Program {
+            scene_objects: vec![],
             project_id: String::new(),
             stage: Stage::default(),
             timeline_settings: Default::default(),
@@ -133,6 +134,7 @@ mod tests {
             group_id: None,
         };
         let program = Arc::new(Program {
+            scene_objects: vec![],
             project_id: String::new(),
             stage: Stage::default(),
             timeline_settings: Default::default(),

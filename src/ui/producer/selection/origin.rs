@@ -4,7 +4,6 @@ pub enum SelectionOrigin {
     Navigator,
     Timeline,
     Stage,
-    Layout,
     Surfaces,
     MediaLibrary,
     Inspector,

@@ -17,6 +17,11 @@ pub(super) struct OutputWindow {
 }
 
 impl OutputWindow {
+    pub fn new(projections: Arc<Mutex<crate::projection::Projections>>) -> Self {
+        let window = Self::default();
+        window.renderer.lock().unwrap().projections = projections;
+        window
+    }
     pub(super) fn closed(&self) -> bool {
         self.closed.load(Ordering::Relaxed)
     }
@@ -28,6 +33,7 @@ impl OutputWindow {
         output: &StageOutput,
         monitor: Option<&Display>,
         index: usize,
+        remote_black: bool,
     ) {
         let id = ViewportId::from_hash_of(("projector-output", &output.id));
         let mut builder = ViewportBuilder::default()
@@ -57,6 +63,11 @@ impl OutputWindow {
         let renderer = self.renderer.clone();
         let closed = self.closed.clone();
         let scene = scene.clone();
+        let black = remote_black
+            || std::env::var_os("VENOM_BLACKOUT_FILE").is_some_and(|p| {
+                let file = std::path::Path::new(&p);
+                file.exists() || file.with_file_name("scheduled-black").exists()
+            });
         let output = output.clone();
         ctx.show_viewport_deferred(id, builder, move |ui, _| {
             let ctx = ui.ctx();
@@ -75,7 +86,22 @@ impl OutputWindow {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(Color32::BLACK))
                 .show(ui, |ui| {
-                    renderer.lock().unwrap().draw_output(ui, &scene, &output)
+                    let fade = ui.ctx().animate_bool_with_time(
+                        egui::Id::unique(("black", id)),
+                        black,
+                        if black { 0.0 } else { 0.4 },
+                    );
+                    if black {
+                        return;
+                    }
+                    renderer.lock().unwrap().draw_output(ui, &scene, &output);
+                    if fade > 0.0 {
+                        ui.painter().rect_filled(
+                            ui.max_rect(),
+                            0.,
+                            Color32::from_black_alpha((255. * fade) as u8),
+                        );
+                    }
                 });
         });
         ctx.request_repaint_of(id);

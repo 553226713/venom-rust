@@ -38,7 +38,7 @@ impl StageSetup {
     }
 
     /// Draws the canvas-size editor without the settings-page introduction.
-    pub fn draw_editor(&mut self, ui: &mut egui::Ui, stage: &Stage) -> Option<ScreenEdit> {
+    fn draw_editor(&mut self, ui: &mut egui::Ui, stage: &Stage) -> Option<ScreenEdit> {
         let current = (stage.width, stage.height);
         if self.applied != current {
             *self = Self::new(stage);
@@ -94,7 +94,7 @@ impl StageSetup {
     }
 
     /// Records the result of applying a canvas-size edit.
-    pub fn edited(&mut self, result: io::Result<Option<String>>) {
+    fn edited(&mut self, result: io::Result<Option<String>>) {
         match result {
             Ok(_) => {
                 self.applied = (self.width, self.height);

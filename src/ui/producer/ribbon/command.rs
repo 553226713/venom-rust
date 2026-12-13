@@ -23,15 +23,19 @@ pub enum RibbonCommand {
     History,
     Play,
     Go,
-    Sections,
     LivePlayback,
+    LiveResume,
+    LivePause,
+    LiveStop,
+    LiveGo,
+    LiveSettings,
     Pause,
     Stop,
     MediaPanel,
     InspectorPanel,
     TimelinePanel,
     ResetLayout,
-    Surfaces,
+    StageScene,
 }
 
 impl RibbonCommand {
@@ -57,15 +61,19 @@ impl RibbonCommand {
             Self::History => tr("History"),
             Self::Play => tr("Play"),
             Self::Go => tr("GO"),
-            Self::Sections => tr("Sections"),
-            Self::LivePlayback => tr("Live"),
+            Self::LivePlayback => tr("Start live"),
+            Self::LiveResume => tr("Resume live"),
+            Self::LivePause => tr("Pause live"),
+            Self::LiveStop => tr("Stop live"),
+            Self::LiveGo => tr("Live GO"),
+            Self::LiveSettings => tr("Live settings"),
             Self::Pause => tr("Pause"),
             Self::Stop => tr("Stop"),
             Self::MediaPanel => tr("Media"),
             Self::InspectorPanel => tr("Inspector"),
             Self::TimelinePanel => tr("Timeline"),
             Self::ResetLayout => tr("Reset layout"),
-            Self::Surfaces => tr("Projection surfaces"),
+            Self::StageScene => tr("Show stage"),
         }
     }
 
@@ -91,14 +99,18 @@ impl RibbonCommand {
             Self::History => tr("Show the edit history and jump to an earlier state"),
             Self::Play => tr("Play the stage preview from the playhead"),
             Self::Go => tr("Start preview or advance past a waiting or looping section"),
-            Self::Sections => tr("Select the next programme section"),
-            Self::LivePlayback => tr("Publish to a local Runner and open live playback controls"),
+            Self::LivePlayback => tr("Publish and play on saved outputs"),
+            Self::LiveResume => tr("Resume or replay the published show"),
+            Self::LivePause => tr("Pause live playback"),
+            Self::LiveStop => tr("Cancel startup or close the live outputs"),
+            Self::LiveGo => tr("Advance the live section"),
+            Self::LiveSettings => tr("Runner audio, sections and diagnostics"),
             Self::Pause => tr("Pause the stage preview"),
             Self::Stop => tr("Stop the stage preview and return to the first frame"),
             Self::MediaPanel => tr("Show or hide the media library Dock"),
             Self::InspectorPanel => tr("Show or hide the inspector Dock"),
             Self::TimelinePanel => tr("Show or hide the timeline Dock"),
-            Self::Surfaces => tr("Create and edit curved projection surfaces"),
+            Self::StageScene => tr("Show stage"),
             Self::ResetLayout => tr("Show all Docks and restore their default sizes"),
         }
     }
@@ -117,7 +129,7 @@ impl RibbonCommand {
         };
 
         match self {
-            Self::Surfaces => {
+            Self::StageScene => {
                 path(&[
                     (3., 16.),
                     (3., 9.),
@@ -133,7 +145,7 @@ impl RibbonCommand {
                 path(&[(1.0, 9.0), (9.0, 2.0), (17.0, 9.0)]);
                 path(&[(4.0, 8.0), (4.0, 16.0), (14.0, 16.0), (14.0, 8.0)]);
             }
-            Self::Settings => {
+            Self::Settings | Self::LiveSettings => {
                 painter.circle_stroke(center, 5.7, stroke);
                 painter.circle_stroke(center, 2.3, stroke);
                 for index in 0..8 {
@@ -197,17 +209,11 @@ impl RibbonCommand {
                 path(&[(9., 1.), (9., 12.)]);
                 path(&[(5., 8.), (9., 12.), (13., 8.)]);
             }
-            Self::Go => {
+            Self::Go | Self::LiveGo => {
                 path(&[(2., 9.), (16., 9.)]);
                 path(&[(10., 3.), (16., 9.), (10., 15.)]);
             }
-            Self::Sections => {
-                for y in [4., 9., 14.] {
-                    path(&[(2., y), (15., y)]);
-                }
-                path(&[(5., 2.), (5., 16.)]);
-            }
-            Self::LivePlayback => {
+            Self::LivePlayback | Self::LiveResume => {
                 path(&[(1., 3.), (17., 3.), (17., 14.), (1., 14.), (1., 3.)]);
                 path(&[(5., 17.), (13., 17.)]);
                 path(&[(7., 6.), (12., 8.5), (7., 11.), (7., 6.)]);
@@ -215,11 +221,11 @@ impl RibbonCommand {
             Self::Play => {
                 path(&[(5., 2.), (15., 9.), (5., 16.), (5., 2.)]);
             }
-            Self::Pause => {
+            Self::Pause | Self::LivePause => {
                 path(&[(6., 3.), (6., 15.)]);
                 path(&[(12., 3.), (12., 15.)]);
             }
-            Self::Stop => {
+            Self::Stop | Self::LiveStop => {
                 path(&[(4., 4.), (14., 4.), (14., 14.), (4., 14.), (4., 4.)]);
             }
             Self::MediaPanel | Self::InspectorPanel | Self::TimelinePanel => {

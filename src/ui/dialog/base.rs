@@ -53,6 +53,23 @@ impl BaseDialog {
         self
     }
 
+    /// Keep the title and close button visible while long content scrolls.
+    pub fn show_scrollable<R>(
+        self,
+        ctx: &egui::Context,
+        max_height: f32,
+        add_contents: impl FnOnce(&mut Ui) -> R,
+    ) -> BaseDialogResponse<R> {
+        let height = max_height.min((ctx.content_rect().height() - 120.0).max(80.0));
+        self.show(ctx, |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(height)
+                .auto_shrink([false, true])
+                .show(ui, add_contents)
+                .inner
+        })
+    }
+
     pub fn show<R>(
         self,
         ctx: &egui::Context,
@@ -70,7 +87,13 @@ impl BaseDialog {
             ui.set_min_width(width);
             if !self.title.is_empty() || self.subtitle.is_some() {
                 ui.horizontal(|ui| {
+                    let title_width = if self.closable {
+                        ui.available_width() - 24.0 - ui.spacing().item_spacing.x
+                    } else {
+                        ui.available_width()
+                    };
                     ui.vertical(|ui| {
+                        ui.set_width(title_width);
                         ui.add(
                             egui::Label::new(
                                 RichText::new(&self.title).font(egui::FontId::proportional(16.0)),

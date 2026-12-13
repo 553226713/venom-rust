@@ -41,11 +41,7 @@ impl ProducerApp {
     }
 
     pub(super) fn handle_clipboard(&mut self, ctx: &egui::Context) {
-        if self.job.is_some()
-            || self.picker.is_some()
-            || self.confirmation.is_some()
-            || self.document.is_none()
-        {
+        if self.job.is_some() || self.dialog_open(ctx) || self.document.is_none() {
             self.clipboard_target = None;
             return;
         }

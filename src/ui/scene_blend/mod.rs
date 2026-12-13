@@ -1,5 +1,6 @@
 mod blend_callback;
 mod blend_image;
+mod frame_pool;
 mod blend_pipeline;
 mod blend_slot;
 mod output_finish;
@@ -24,6 +25,7 @@ const FORMAT_ID: &str = "scene-blend-format";
 
 pub fn install(context: &eframe::CreationContext<'_>) {
     if let Some(render) = &context.wgpu_render_state {
+        crate::gpu_scene::install(&context.egui_ctx, render);
         context
             .egui_ctx
             .data_mut(|data| data.insert_temp(egui::Id::unique(FORMAT_ID), render.target_format));

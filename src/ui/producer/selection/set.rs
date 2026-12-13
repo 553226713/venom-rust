@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::calibration_handle::CalibrationHandle;
 use venom::model::Project;
 
 use super::{NodeRef, SelectionOrigin, SelectionTarget};
@@ -10,6 +11,7 @@ pub struct Selection {
     primary: Option<SelectionTarget>,
     origin: SelectionOrigin,
     nodes: Vec<NodeRef>,
+    point: Option<CalibrationHandle>,
 }
 
 impl Default for Selection {
@@ -19,6 +21,7 @@ impl Default for Selection {
             primary: Some(SelectionTarget::Project),
             origin: SelectionOrigin::Navigator,
             nodes: Vec::new(),
+            point: None,
         }
     }
 }
@@ -59,6 +62,7 @@ impl Selection {
         self.primary = Some(target);
         self.origin = origin;
         self.nodes.clear();
+        self.point = None;
     }
 
     pub fn select_project(&mut self, origin: SelectionOrigin) {
@@ -74,6 +78,7 @@ impl Selection {
         self.items = targets;
         self.origin = origin;
         self.nodes.clear();
+        self.point = None;
     }
 
     pub fn select_cues(&mut self, ids: impl IntoIterator<Item = String>, origin: SelectionOrigin) {
@@ -86,6 +91,17 @@ impl Selection {
         self.items = items;
         self.origin = origin;
         self.nodes.clear();
+        self.point = None;
+    }
+
+    pub fn point(&self) -> Option<CalibrationHandle> {
+        self.point
+    }
+
+    pub fn set_point(&mut self, point: Option<CalibrationHandle>) {
+        if matches!(self.primary, Some(SelectionTarget::Output(_))) {
+            self.point = point;
+        }
     }
 
     pub fn set_nodes(&mut self, nodes: Vec<NodeRef>) {
@@ -115,6 +131,18 @@ impl Selection {
         {
             self.primary = self.items.first().cloned();
         }
+        self.point = self.point.filter(|point| {
+            let Some(SelectionTarget::Output(id)) = self.primary() else {
+                return false;
+            };
+            project
+                .stage
+                .outputs
+                .iter()
+                .find(|o| &o.id == id)
+                .and_then(|o| o.calibration.as_ref())
+                .is_some_and(|cal| point.valid_for(cal))
+        });
         if !matches!(self.primary, Some(SelectionTarget::Surface(_))) {
             self.nodes.clear();
         } else if let Some(SelectionTarget::Surface(id)) = self.primary.as_ref() {
@@ -138,7 +166,9 @@ fn fallback(project: &Project, target: SelectionTarget) -> Option<SelectionTarge
         SelectionTarget::Cue(id) => project
             .cue_track(&id)
             .map(|track| SelectionTarget::Track(track.id.clone())),
-        SelectionTarget::Output(_) | SelectionTarget::Surface(_) => Some(SelectionTarget::Stage),
+        SelectionTarget::SceneObject(_)
+        | SelectionTarget::Output(_)
+        | SelectionTarget::Surface(_) => Some(SelectionTarget::Stage),
         SelectionTarget::Project | SelectionTarget::Stage => Some(target),
         _ => None,
     }
@@ -148,6 +178,7 @@ fn exists(project: &Project, target: &SelectionTarget) -> bool {
     match target {
         SelectionTarget::Project | SelectionTarget::Stage => true,
         SelectionTarget::Output(id) => project.stage.outputs.iter().any(|output| &output.id == id),
+        SelectionTarget::SceneObject(id) => project.scene_objects.iter().any(|o| &o.id == id),
         SelectionTarget::Surface(id) => project.stage.surfaces.iter().any(|shape| &shape.id == id),
         SelectionTarget::Track(id) => project.layers.iter().any(|track| &track.id == id),
         SelectionTarget::Cue(id) => project.cue(id).is_some(),

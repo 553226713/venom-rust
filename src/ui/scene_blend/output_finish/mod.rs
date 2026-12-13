@@ -37,21 +37,27 @@ pub(crate) fn draw_output_finish(painter: &egui::Painter, view: egui::Rect, outp
     if output.black_level.is_active() {
         callbacks.push((FinishMode::BlackLift, output.black_level.channels()));
     }
-    if output.edge_blend.is_active() {
+    if output.edge_blend.is_active()
+        && !output
+            .projector
+            .as_ref()
+            .is_some_and(|p| p.enabled && p.auto_blend && output.test_pattern.is_none())
+    {
         callbacks.push((FinishMode::EdgeBlend, [0.0; 3]));
     }
     for (mode, black) in callbacks {
-        painter.add(egui::PaintCallback {
-            rect: visible,
-            callback: std::sync::Arc::new(OutputFinishCallback::new(
+        painter.add(eframe::egui_wgpu::Callback::new_paint_callback(
+            visible,
+            OutputFinishCallback::new(
                 mode,
                 output.edge_blend.widths(),
                 output.edge_blend.gammas(),
                 black,
                 output.black_level.feather,
+                output.black_level.overlap_reduction,
                 mapping,
                 format,
-            )),
-        });
+            ),
+        ));
     }
 }

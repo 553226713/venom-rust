@@ -223,6 +223,8 @@ fn external_media_can_be_collected_into_the_project_store() {
             }],
         }],
         stage: Stage::default(),
+        scene_objects: vec![],
+        calibration_presets: vec![],
         timeline_settings: Default::default(),
     };
     project_file::create(&directory.project(), &project).unwrap();
@@ -235,4 +237,86 @@ fn external_media_can_be_collected_into_the_project_store() {
     assert!(asset.source.starts_with("show.assets/objects"));
     assert_eq!(asset.metadata.width, Some(4));
     document.verify_assets().unwrap();
+}
+
+#[test]
+fn glb_moves_with_project_and_publishes_without_a_media_cue() {
+    use crate::{
+        asset_manager::AssetPublisher,
+        model::{MeshModel, Primitive, SceneObject},
+        producer::SceneEdit,
+    };
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/triangle.glb");
+    let directory = TestDirectory::new();
+    let mut doc = Document::create(&directory.project()).unwrap();
+    doc.import_media(&source).unwrap();
+    let asset = doc.project().assets[0].clone();
+    assert!(asset.managed && asset.source.is_relative());
+    let object = SceneObject::new(
+        Primitive::Glb {
+            asset_id: asset.id.clone(),
+        },
+        "Test".into(),
+    );
+    doc.execute(SceneEdit::Add(object)).unwrap();
+    assert!(doc.remove_asset(&asset.id).is_err());
+    let png = directory.0.join("cue.png");
+    image(&png, [10, 20, 30, 255]);
+    doc.import_media(&png).unwrap();
+    let cue = doc.project().assets[1].id.clone();
+    doc.place_media(&cue, None, 0, "cue".into()).unwrap();
+    doc.save().unwrap();
+    drop(doc);
+    let moved = TestDirectory::new();
+    fs::rename(directory.project(), moved.project()).unwrap();
+    fs::rename(directory.0.join("show.assets"), moved.0.join("show.assets")).unwrap();
+    let doc = Document::open(&moved.project()).unwrap();
+    let model = MeshModel::load(doc.path(), &asset).unwrap();
+    assert!(!model.triangles.is_empty() && !model.textures.is_empty());
+    let publication = doc.publish().unwrap();
+    let show = AssetPublisher::new(doc.path())
+        .unwrap()
+        .load_show(publication.revision)
+        .unwrap();
+    assert!(
+        show.asset_manifest
+            .unwrap()
+            .assets
+            .iter()
+            .any(|entry| entry.content == asset.content)
+    );
+    fs::write(project_file::asset_path(doc.path(), &asset), b"corrupt").unwrap();
+    assert!(doc.publish().is_err());
+}
+
+#[test]
+fn model_sources_match_managed_assets_and_obj_uv() {
+    use crate::model::MeshModel;
+    let dir = TestDirectory::new();
+    let mut doc = Document::create(&dir.project()).unwrap();
+    for name in ["triangle.glb", "column.obj"] {
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name);
+        doc.import_media(&source).unwrap();
+        let asset = doc
+            .project()
+            .assets
+            .iter()
+            .find(|a| a.name == name)
+            .unwrap();
+        assert_eq!(
+            fs::read(source).unwrap(),
+            fs::read(project_file::asset_path(doc.path(), asset)).unwrap()
+        );
+    }
+    let obj = doc
+        .project()
+        .assets
+        .iter()
+        .find(|a| a.name == "column.obj")
+        .unwrap();
+    let model = MeshModel::load(doc.path(), obj).unwrap();
+    assert_eq!(model.triangles.len(), 256);
+    assert_eq!(model.triangles[0].1[0], glam::Vec2::Y);
 }

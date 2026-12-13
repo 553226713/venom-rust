@@ -27,7 +27,7 @@ impl ShapeEditor {
             return self.pen_input(response, coords, shapes);
         }
 
-        let point = response.interact_pointer_pos();
+        let point = crate::scene3d::drag_position(response);
         let modifiers = input.input(|i| i.modifiers);
         if response.drag_started_by(PointerButton::Primary)
             && let Some(point) = point
@@ -295,7 +295,7 @@ impl ShapeEditor {
         coords: &Coordinates,
         shapes: &[ProjectionShape],
     ) -> Option<ShapeEdit> {
-        let point = response.interact_pointer_pos()?;
+        let point = crate::scene3d::drag_position(response)?;
         let pen = self.pen.as_mut()?;
         if response.drag_started_by(PointerButton::Primary) {
             self.pen_start = Some(point - response.total_drag_delta().unwrap_or_default());

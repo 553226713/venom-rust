@@ -1,0 +1,18 @@
+#[derive(Default, PartialEq)]
+pub(super) enum Tool {
+    #[default]
+    Select,
+    Lens(String),
+    Geometry(String),
+    Masks(String),
+    Placement,
+    Surfaces,
+}
+impl Tool {
+    pub fn output(&self) -> Option<&str> {
+        match self {
+            Self::Lens(s) | Self::Geometry(s) | Self::Masks(s) => Some(s),
+            _ => None,
+        }
+    }
+}

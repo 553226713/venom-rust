@@ -228,6 +228,10 @@ impl MediaLibrary {
                     actions.push(MediaAction::Paste);
                     ui.close();
                 }
+                if ui.button(tr("Relink by folder…")).clicked() {
+                    actions.push(MediaAction::RelinkFolder);
+                    ui.close();
+                }
                 if ui.button(tr("Verify media")).clicked() {
                     actions.push(MediaAction::Verify);
                     ui.close();

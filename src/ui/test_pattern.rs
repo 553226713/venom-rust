@@ -89,6 +89,7 @@ fn generate(
         OutputTestPattern::Grid => grid(&mut canvas),
         OutputTestPattern::Crosshair => crosshair(&mut canvas),
         OutputTestPattern::ColorBars => color_bars(&mut canvas),
+        OutputTestPattern::Black => canvas.fill(Color32::BLACK),
         OutputTestPattern::White => canvas.fill(Color32::WHITE),
         OutputTestPattern::GraySteps => gray_steps(&mut canvas),
         OutputTestPattern::GrayGradient => gray_gradient(&mut canvas),
@@ -230,9 +231,9 @@ impl Canvas {
                         pixel
                     } else {
                         Color32::from_rgba_premultiplied(
-                            lut[usize::from(pixel.r())],
-                            lut[usize::from(pixel.g())],
-                            lut[usize::from(pixel.b())],
+                            lut[0][usize::from(pixel.r())],
+                            lut[1][usize::from(pixel.g())],
+                            lut[2][usize::from(pixel.b())],
                             pixel.a(),
                         )
                     }
@@ -481,6 +482,7 @@ mod tests {
             OutputTestPattern::Crosshair,
             OutputTestPattern::ColorBars,
             OutputTestPattern::White,
+            OutputTestPattern::Black,
             OutputTestPattern::GraySteps,
             OutputTestPattern::GrayGradient,
             OutputTestPattern::Checkerboard,

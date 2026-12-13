@@ -1,205 +1,152 @@
-use venom::model::{CalibrationPoint, MeshInterpolation};
-
 use crate::output_warp::OutputWarp;
+use eframe::egui_wgpu::wgpu::{util::DeviceExt, *};
+use venom::model::{CalibrationPoint, MeshInterpolation};
 
 pub const WARP_MAP_SIZE: u32 = 512;
 
-pub struct WarpMap {
-    pub size: [u32; 2],
-    pub data: Vec<u8>,
-}
-
+pub struct WarpMap(RenderPipeline);
 impl WarpMap {
-    pub fn generate(warp: &OutputWarp, size: [u32; 2]) -> Self {
-        let width = size[0].max(1);
-        let height = size[1].max(1);
-        let mut data = vec![0_u8; width as usize * height as usize * 4];
-        if warp.is_mesh() {
-            generate_mesh(warp, width, height, &mut data);
-        } else {
-            generate_corners(warp, width, height, &mut data);
-        }
-        Self { size, data }
+    pub fn new(device: &Device) -> Self {
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("warp grid"),
+            source: ShaderSource::Wgsl(include_str!("warp.wgsl").into()),
+        });
+        let attrs = vertex_attr_array![0=>Float32x3,1=>Float32x2];
+        Self(device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("warp grid"),
+            layout: None,
+            vertex: VertexState {
+                module: &module,
+                entry_point: Some("vertex"),
+                compilation_options: Default::default(),
+                buffers: &[Some(VertexBufferLayout {
+                    array_stride: 20,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &attrs,
+                })],
+            },
+            primitive: Default::default(),
+            multisample: Default::default(),
+            depth_stencil: None,
+            fragment: Some(FragmentState {
+                module: &module,
+                entry_point: Some("fragment"),
+                compilation_options: Default::default(),
+                targets: &[Some(TextureFormat::Rg16Float.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        }))
     }
-}
 
-fn write_sample(data: &mut [u8], offset: usize, source: CalibrationPoint) {
-    let (x, y) = if source.is_finite() {
-        (source.x, source.y)
-    } else {
-        (-1.0, -1.0)
-    };
-    data[offset..offset + 2].copy_from_slice(&f32_to_f16(x).to_le_bytes());
-    data[offset + 2..offset + 4].copy_from_slice(&f32_to_f16(y).to_le_bytes());
-}
-
-fn generate_corners(warp: &OutputWarp, width: u32, height: u32, data: &mut [u8]) {
-    for y in 0..height {
-        for x in 0..width {
-            let destination = CalibrationPoint::new(
-                (x as f32 + 0.5) / width as f32,
-                (y as f32 + 0.5) / height as f32,
-            );
-            let source = warp
-                .source(destination)
-                .unwrap_or(CalibrationPoint::new(-1.0, -1.0));
-            let offset = (y as usize * width as usize + x as usize) * 4;
-            write_sample(data, offset, source);
-        }
-    }
-}
-
-fn generate_mesh(warp: &OutputWarp, width: u32, height: u32, data: &mut [u8]) {
-    for offset in (0..data.len()).step_by(4) {
-        write_sample(data, offset, CalibrationPoint::new(-1.0, -1.0));
-    }
-    let Some(mesh) = warp
-        .calibration()
-        .and_then(|calibration| calibration.mesh.as_ref())
-    else {
-        return;
-    };
-    let per_cell = match mesh.interpolation {
-        MeshInterpolation::Bilinear => 12,
-        MeshInterpolation::Cubic => 24,
-    };
-    let steps = (usize::from(mesh.rows.max(mesh.cols)) - 1) * per_cell;
-    let steps = steps.clamp(48, 160);
-    let stride = steps + 1;
-    let source_at = |row: usize, col: usize| {
-        CalibrationPoint::new(col as f32 / steps as f32, row as f32 / steps as f32)
-    };
-    let mut destinations = vec![None; stride * stride];
-    for row in 0..stride {
-        for col in 0..stride {
-            destinations[row * stride + col] = warp.destination_point(source_at(row, col));
-        }
-    }
-    for row in 0..steps {
-        for col in 0..steps {
-            let top_left = row * stride + col;
-            let top_right = top_left + 1;
-            let bottom_left = (row + 1) * stride + col;
-            let bottom_right = bottom_left + 1;
-            let [Some(d00), Some(d10), Some(d01), Some(d11)] = [
-                destinations[top_left],
-                destinations[top_right],
-                destinations[bottom_left],
-                destinations[bottom_right],
-            ] else {
-                continue;
+    fn grid(warp: &OutputWarp) -> (Vec<[f32; 5]>, Vec<u32>) {
+        let axes = if let Some(mesh) = warp
+            .calibration()
+            .filter(|_| warp.is_mesh())
+            .and_then(|c| c.mesh.as_ref())
+        {
+            let per_cell = match mesh.interpolation {
+                MeshInterpolation::Bilinear => 12,
+                MeshInterpolation::Cubic | MeshInterpolation::Bezier => 24,
             };
-            rasterize_triangle(
-                [d00, d10, d11],
-                [
-                    source_at(row, col),
-                    source_at(row, col + 1),
-                    source_at(row + 1, col + 1),
-                ],
-                width,
-                height,
-                data,
-            );
-            rasterize_triangle(
-                [d00, d11, d01],
-                [
-                    source_at(row, col),
-                    source_at(row + 1, col + 1),
-                    source_at(row + 1, col),
-                ],
-                width,
-                height,
-                data,
-            );
-        }
-    }
-}
-
-fn rasterize_triangle(
-    destination: [CalibrationPoint; 3],
-    source: [CalibrationPoint; 3],
-    width: u32,
-    height: u32,
-    data: &mut [u8],
-) {
-    let points = destination.map(|point| {
-        (
-            f64::from(point.x) * f64::from(width) - 0.5,
-            f64::from(point.y) * f64::from(height) - 0.5,
-        )
-    });
-    let min_x = points
-        .iter()
-        .map(|point| point.0)
-        .fold(f64::INFINITY, f64::min)
-        .floor()
-        .max(0.0) as i32;
-    let max_x = points
-        .iter()
-        .map(|point| point.0)
-        .fold(f64::NEG_INFINITY, f64::max)
-        .ceil()
-        .min(f64::from(width - 1)) as i32;
-    let min_y = points
-        .iter()
-        .map(|point| point.1)
-        .fold(f64::INFINITY, f64::min)
-        .floor()
-        .max(0.0) as i32;
-    let max_y = points
-        .iter()
-        .map(|point| point.1)
-        .fold(f64::NEG_INFINITY, f64::max)
-        .ceil()
-        .min(f64::from(height - 1)) as i32;
-    let denominator = (points[1].1 - points[2].1) * (points[0].0 - points[2].0)
-        + (points[2].0 - points[1].0) * (points[0].1 - points[2].1);
-    if denominator.abs() < 1.0e-9 {
-        return;
-    }
-    for y in min_y..=max_y {
-        for x in min_x..=max_x {
-            let px = f64::from(x);
-            let py = f64::from(y);
-            let u = ((points[1].1 - points[2].1) * (px - points[2].0)
-                + (points[2].0 - points[1].0) * (py - points[2].1))
-                / denominator;
-            let v = ((points[2].1 - points[0].1) * (px - points[2].0)
-                + (points[0].0 - points[2].0) * (py - points[2].1))
-                / denominator;
-            let w = 1.0 - u - v;
-            let tolerance = -1.0e-4;
-            if u < tolerance || v < tolerance || w < tolerance {
-                continue;
+            let steps = (usize::from(mesh.rows.max(mesh.cols)) - 1) * per_cell;
+            warp.sample_grid(warp.view(), steps.clamp(48, 160))
+        } else {
+            [vec![0., 1.], vec![0., 1.]]
+        };
+        let [xs, ys] = axes;
+        let matrix = warp
+            .calibration()
+            .filter(|_| !warp.is_mesh())
+            .and_then(|c| c.homography().ok())
+            .map(|h| h.matrix_f32());
+        let stride = xs.len() as u32;
+        let mut vertices = Vec::with_capacity(xs.len() * ys.len());
+        let mut indices = Vec::with_capacity(xs.len() * ys.len() * 6);
+        for (row, &y) in ys.iter().enumerate() {
+            for (col, &x) in xs.iter().enumerate() {
+                let source = CalibrationPoint::new(x, y);
+                let weight = matrix.map_or(1., |m| {
+                    let q = warp.rotation().source_to_output(source);
+                    m[6] * q.x + m[7] * q.y + m[8]
+                });
+                let point = warp
+                    .destination_point(source)
+                    .map_or([0.; 5], |p| [p.x, p.y, weight, x, y]);
+                let i = vertices.len() as u32;
+                vertices.push(point);
+                if row > 0 && col > 0 {
+                    let quad = [i - stride - 1, i - stride, i, i - 1];
+                    if quad.iter().all(|&k| vertices[k as usize][2] > 0.) {
+                        let [a, b, c, d] = quad;
+                        indices.extend([a, b, c, a, c, d]);
+                    }
+                }
             }
-            let source_point = CalibrationPoint::new(
-                (u * f64::from(source[0].x)
-                    + v * f64::from(source[1].x)
-                    + w * f64::from(source[2].x)) as f32,
-                (u * f64::from(source[0].y)
-                    + v * f64::from(source[1].y)
-                    + w * f64::from(source[2].y)) as f32,
-            );
-            let offset = (y as usize * width as usize + x as usize) * 4;
-            write_sample(data, offset, source_point);
         }
+        (vertices, indices)
     }
-}
 
-fn f32_to_f16(value: f32) -> u16 {
-    let bits = value.to_bits();
-    let sign = ((bits >> 16) & 0x8000) as u16;
-    let exponent = ((bits >> 23) & 0xff) as i32 - 127 + 15;
-    let mantissa = bits & 0x7f_ffff;
-    if exponent <= 0 {
-        if exponent < -10 {
-            return sign;
+    pub fn generate(
+        &self,
+        device: &Device,
+        encoder: &mut CommandEncoder,
+        warp: &OutputWarp,
+        size: [u32; 2],
+    ) -> TextureView {
+        let view = device
+            .create_texture(&TextureDescriptor {
+                label: Some("warp UV"),
+                size: Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rg16Float,
+                usage: TextureUsages::RENDER_ATTACHMENT
+                    | TextureUsages::TEXTURE_BINDING
+                    | TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let (vertices, indices) = Self::grid(warp);
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("warp UV"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(Color {
+                        r: -1.,
+                        g: -1.,
+                        b: 0.,
+                        a: 0.,
+                    }),
+                    store: StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        if !indices.is_empty() {
+            let buffer = |usage, contents: &[u8]| {
+                device.create_buffer_init(&util::BufferInitDescriptor {
+                    label: Some("warp grid"),
+                    usage,
+                    contents,
+                })
+            };
+            let points = buffer(BufferUsages::VERTEX, bytemuck::cast_slice(&vertices));
+            let triangles = buffer(BufferUsages::INDEX, bytemuck::cast_slice(&indices));
+            pass.set_pipeline(&self.0);
+            pass.set_vertex_buffer(0, points.slice(..));
+            pass.set_index_buffer(triangles.slice(..), IndexFormat::Uint32);
+            pass.draw_indexed(0..indices.len() as u32, 0, 0..1);
         }
-        let mantissa = (mantissa | 0x80_0000) >> (1 - exponent);
-        return sign | ((mantissa + 0x1000) >> 13) as u16;
+        drop(pass);
+        view
     }
-    if exponent >= 31 {
-        return sign | 0x7c00;
-    }
-    sign | ((exponent as u16) << 10) | ((mantissa >> 13) as u16)
 }

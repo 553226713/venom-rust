@@ -123,7 +123,7 @@ impl ProducerApp {
             }
             TimelineCommand::SoloTrack(id) => {
                 let active = self.timeline_view.toggle_solo(id);
-                self.stage.show_preview();
+
                 self.status = Some(Ok(if active {
                     tr("Solo preview")
                 } else {

@@ -15,8 +15,10 @@ pub struct RunnerPreview {
     video: VideoPreview,
     scene: RunnerScene,
     projectors: super::projector::Projectors,
+    staged: Option<(u64, super::projector::Projectors)>,
     open_saved_outputs: bool,
     hide_dashboard: bool,
+    heartbeat: Option<(std::path::PathBuf, std::time::Instant)>,
 }
 
 impl RunnerPreview {
@@ -27,11 +29,14 @@ impl RunnerPreview {
         hide_dashboard: bool,
     ) -> Self {
         Self {
+            heartbeat: std::env::var_os("VENOM_HEARTBEAT")
+                .map(|path| (path.into(), std::time::Instant::now())),
             runner,
             cluster,
             video: VideoPreview::default(),
             scene: RunnerScene::default(),
             projectors: super::projector::Projectors::default(),
+            staged: None,
             open_saved_outputs,
             hide_dashboard,
         }
@@ -68,10 +73,34 @@ impl RunnerPreview {
     ) {
         self.projectors
             .update(frame, self.runner.id(), &scene.program);
+        let ready = self.projectors.prepare(ui.ctx(), scene);
+        if let Some(connection) = &self.cluster {
+            connection.set_projection_ready(ready);
+            self.projectors.black = connection.black();
+            self.projectors.program_outputs =
+                connection.output_state(self.projectors.status(&scene.program));
+            if let Some(path) = std::env::var_os("VENOM_PROGRAM_FILE") {
+                self.projectors.program_outputs =
+                    venom::local_settings::read(std::path::Path::new(&path))
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default()
+            }
+        }
+        if !ready && !self.hide_dashboard {
+            ui.label(
+                self.projectors
+                    .error()
+                    .unwrap_or_else(|| tr("Preparing 3D output…")),
+            );
+        }
         if self.open_saved_outputs
             && matches!(
                 state,
-                PlaybackState::Playing | PlaybackState::WaitingForGo | PlaybackState::Ended
+                PlaybackState::Playing
+                    | PlaybackState::Paused
+                    | PlaybackState::WaitingForGo
+                    | PlaybackState::Ended
             )
         {
             self.open_saved_outputs = false;
@@ -97,30 +126,56 @@ impl eframe::App for RunnerPreview {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Keep updating deferred output windows while the root is hidden.
-        if (self.hide_dashboard || self.open_saved_outputs)
-            && ctx.input(|input| input.viewport().visible() == Some(false))
+        if let Some((path, last)) = &mut self.heartbeat
+            && last.elapsed() >= Duration::from_secs(2)
         {
+            let _ = std::fs::write(path, []);
+            *last = std::time::Instant::now();
+        }
+        // Keep updating deferred output windows while the root is hidden.
+        if self.cluster.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
             ctx.request_repaint_after(Duration::from_millis(33));
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if let Some(connection) = &self.cluster
+            && let Some((id, scene)) = connection.staged_scene()
+        {
+            if self.staged.as_ref().is_none_or(|(s, _)| *s != id) {
+                self.staged = Some((id, Default::default()));
+            }
+            let projectors = &mut self.staged.as_mut().unwrap().1;
+            projectors.update(frame, self.runner.id(), &scene.program);
+            let ready = projectors.prepare(ui.ctx(), &scene);
+            connection.prepared_outputs(
+                id,
+                projectors.status(&scene.program),
+                ready,
+                projectors.error().map(str::to_owned),
+            );
+        }
+        let cluster = self.cluster.as_ref().map(ClusterConnection::view);
+        if let Some((id, _)) = &self.staged
+            && cluster.as_ref().and_then(|v| v.session) == Some(*id)
+        {
+            self.projectors.take_prepared(self.staged.take().unwrap().1);
+            self.open_saved_outputs = true;
+        }
         if self.hide_dashboard {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            if let Some(connection) = &self.cluster {
-                let view = connection.view();
-                if let (Some(snapshot), Some(scene)) = (view.playback, view.scene) {
-                    self.present_outputs(ui, frame, snapshot.state, &scene);
-                }
+            if let Some(view) = cluster
+                && let (Some(snapshot), Some(scene)) = (view.playback, view.scene)
+            {
+                self.present_outputs(ui, frame, snapshot.state, &scene);
             }
             ui.ctx().request_repaint_after(Duration::from_millis(16));
             return;
         }
         ui.heading(self.runner.id());
-        let cluster = self.cluster.as_ref().map(ClusterConnection::view);
+
         if let Some(view) = &cluster {
             ui.label(if view.connected {
                 tr("Director connected")

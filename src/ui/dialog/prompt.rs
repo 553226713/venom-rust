@@ -1,7 +1,7 @@
-use eframe::egui::{self, Align, Color32, Layout, RichText, TextEdit, vec2};
+use eframe::egui::{self, TextEdit};
 use venom::localization::tr;
 
-use super::BaseDialog;
+use super::{BaseDialog, ConfirmAction, DialogActions};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromptOutcome {
@@ -64,7 +64,6 @@ impl PromptDialog {
         validate: impl Fn(&str) -> Option<String>,
     ) -> Option<PromptOutcome> {
         let mut submit = false;
-        let mut cancel = false;
         let response = BaseDialog::new(self.id, self.title.clone())
             .width(380.0)
             .show(ctx, |ui| {
@@ -97,34 +96,28 @@ impl PromptDialog {
                 if let Some(error) = &self.error {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
-                ui.add_space(10.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add_sized(
-                            vec2(88.0, 30.0),
-                            egui::Button::new(RichText::new(&self.confirm).color(Color32::WHITE))
-                                .fill(ui.visuals().selection.bg_fill),
-                        )
-                        .clicked()
-                    {
-                        submit = true;
-                    }
-                    if ui.button(&self.cancel).clicked() {
-                        cancel = true;
-                    }
-                });
+                DialogActions {
+                    cancel: &self.cancel,
+                    ..DialogActions::submit(&self.confirm)
+                }
+                .show(ui)
             });
-        if cancel {
+        if response.inner == Some(ConfirmAction::Cancelled) {
             return Some(PromptOutcome::Cancelled);
         }
-        if submit {
+        if response.closed {
+            return Some(PromptOutcome::Dismissed);
+        }
+        if submit || response.inner == Some(ConfirmAction::Primary) {
             let value = self.value.trim().to_owned();
             if let Some(error) = validate(&value) {
                 self.error = Some(error);
+                self.focus = true;
+                ctx.request_repaint();
                 return None;
             }
             return Some(PromptOutcome::Submitted(value));
         }
-        response.closed.then_some(PromptOutcome::Dismissed)
+        None
     }
 }

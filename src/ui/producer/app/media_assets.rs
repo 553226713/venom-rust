@@ -36,6 +36,17 @@ impl ProducerApp {
             return;
         };
         self.media_import = None;
+        let mut model = None;
+        if std::mem::take(&mut self.importing_model)
+            && let Ok(results) = &result
+        {
+            use venom::asset_manager::ImportOutcome;
+            model = results.iter().find_map(|r| match &r.outcome {
+                ImportOutcome::Imported(a) => Some(a.id.clone()),
+                ImportOutcome::Duplicate { asset_id, .. } => Some(asset_id.clone()),
+                _ => None,
+            });
+        }
         self.status = Some(match result {
             Ok(results) => {
                 let cancelled = results.iter().any(|result| {
@@ -69,6 +80,11 @@ impl ProducerApp {
             }
             Err(error) => Err(error),
         });
+        if let Some(asset) = model.and_then(|id| self.document.as_ref()?.project().asset(&id))
+            && let Some(object) = crate::scene3d::model_object(asset)
+        {
+            self.edit_scene(venom::producer::SceneEdit::Add(object));
+        }
     }
 
     pub(super) fn assets(&mut self, ui: &mut egui::Ui) {
@@ -98,7 +114,6 @@ impl ProducerApp {
                 if self.selection.is_cue() {
                     self.timeline_view.select(None);
                 }
-                self.stage.set_selected_output(None);
                 self.selection.select_many(
                     ids.into_iter().map(SelectionTarget::Asset).collect(),
                     SelectionOrigin::MediaLibrary,
@@ -137,6 +152,7 @@ impl ProducerApp {
                     },
                 );
             }
+            MediaAction::RelinkFolder=>if let Some(folder)=rfd::FileDialog::new().pick_folder(){self.edit_media(ctx,move|doc|{let (count,remaining)=doc.relink_folder(&folder)?;Ok(message("Relinked {count} · {remaining} unresolved",&[("count",&count),("remaining",&remaining)]))})},
             MediaAction::Relink(id) => self.choose(PickerKind::Relink(id)),
             MediaAction::Replace(id) => self.choose(PickerKind::Replace(id)),
             MediaAction::Copy(id) => self.copy_to_clipboard(ctx, &id, true),

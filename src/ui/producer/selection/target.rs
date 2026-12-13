@@ -4,6 +4,7 @@ pub enum SelectionTarget {
     Stage,
     Output(String),
     Surface(String),
+    SceneObject(String),
     Track(String),
     Cue(String),
     Asset(String),
@@ -20,6 +21,7 @@ impl SelectionTarget {
             Self::Project | Self::Stage => None,
             Self::Output(id)
             | Self::Surface(id)
+            | Self::SceneObject(id)
             | Self::Track(id)
             | Self::Cue(id)
             | Self::Asset(id)

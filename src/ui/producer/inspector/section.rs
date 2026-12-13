@@ -8,6 +8,14 @@ pub struct SectionResponse {
     pub action: bool,
 }
 
+pub fn reveal(ui: &mut Ui, id: &str) {
+    let state = ui.scope_id().with(("inspector-section", id));
+    ui.data_mut(|data| {
+        data.insert_temp(state, true);
+        data.insert_temp(state.with("reveal"), true);
+    });
+}
+
 pub fn header(
     ui: &mut Ui,
     id: &str,
@@ -16,6 +24,12 @@ pub fn header(
     action: Option<(&str, bool)>,
 ) -> SectionResponse {
     let state_id = ui.scope_id().with(("inspector-section", id));
+    if ui
+        .data_mut(|data| data.remove_temp::<bool>(state_id.with("reveal")))
+        .is_some()
+    {
+        ui.scroll_to_cursor(Some(Align::Min));
+    }
     let mut open = ui.data_mut(|data| *data.get_temp_mut_or(state_id, default_open));
     let mut clicked_action = false;
     ui.horizontal(|ui| {

@@ -7,7 +7,10 @@ use venom::{
 };
 
 use crate::{
-    dialog::BaseDialog, settings_category::SettingsCategory, stage_setup::StageSetup, theme,
+    dialog::{BaseDialog, DialogActions},
+    settings_category::SettingsCategory,
+    stage_setup::StageSetup,
+    theme,
 };
 
 #[derive(Default)]
@@ -18,6 +21,13 @@ pub struct SettingsDialog {
 }
 
 impl SettingsDialog {
+    pub fn stage_canvas() -> Self {
+        Self {
+            category: SettingsCategory::StageCanvas,
+            ..Self::default()
+        }
+    }
+
     pub fn show(&mut self, ctx: &egui::Context, document: Option<&mut Document>) -> bool {
         let available = ctx.content_rect().size();
         let width = (available.x - 80.0).clamp(380.0, 704.0);
@@ -65,6 +75,9 @@ impl SettingsDialog {
                             .max_height(height - 12.0)
                             .show(ui, |ui| match self.category {
                                 SettingsCategory::General => self.general(ui),
+                                SettingsCategory::Devices => Self::panel(ui, crate::local_show::Devices::draw),
+                                SettingsCategory::Startup => Self::panel(ui, crate::local_show::Policy::draw),
+                                SettingsCategory::Schedule => Self::panel(ui, crate::local_show::Schedule::draw),
                                 SettingsCategory::StageCanvas => {
                                     if let Some(document) = document {
                                         self.stage
@@ -83,15 +96,16 @@ impl SettingsDialog {
                     },
                 );
             });
-            ui.separator();
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.button(tr("Close")).clicked()
-            })
-            .inner
+            DialogActions::close().show(ui).is_some()
         });
         modal.inner || modal.closed
     }
 
+    fn panel(ui: &mut egui::Ui, draw: fn(&mut egui::Ui) -> io::Result<()>) {
+        if let Err(e) = draw(ui) {
+            ui.colored_label(theme::ERROR, e.to_string());
+        }
+    }
     fn general(&mut self, ui: &mut egui::Ui) {
         ui.label(theme::title(tr("Language")));
         let current = language();

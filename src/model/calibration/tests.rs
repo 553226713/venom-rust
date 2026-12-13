@@ -242,3 +242,53 @@ fn mesh_from_corners_keeps_edges_and_interior_consistent() {
     assert!((center.x - expected.x).abs() < 1.0e-6);
     assert!((center.y - expected.y).abs() < 1.0e-6);
 }
+
+#[test]
+fn irregular_grid_round_trips_with_each_interpolator() {
+    for mode in [
+        MeshInterpolation::Bilinear,
+        MeshInterpolation::Cubic,
+        MeshInterpolation::Bezier,
+    ] {
+        let mut mesh = MeshWarp::identity(3, 4).with_interpolation(mode);
+        assert!(mesh.set_source_line(0, 1, 0.09));
+        assert!(mesh.set_source_line(1, 1, 0.81));
+        assert!(!mesh.is_identity());
+        assert!(!mesh.set_source_line(0, 2, 0.08));
+        assert!(!mesh.set_source_line(1, 0, 0.02));
+        mesh.validate().unwrap();
+        let p = CalibrationPoint::new(0.09, 0.81);
+        assert_eq!(mesh.destination_at(p), mesh.point(1, 1));
+        let src = CalibrationPoint::new(0.055, 0.84);
+        let inverse = mesh.source_at(mesh.destination_at(src).unwrap()).unwrap();
+        assert!((inverse.x - src.x).abs() < 0.00001 && (inverse.y - src.y).abs() < 0.00001);
+        let resized = mesh.resized(5, 4);
+        assert_eq!(resized.source_axes[0], mesh.source_axes[0]);
+        mesh.source_axes[0][1] = 0.9;
+        assert!(mesh.validate().is_err());
+    }
+}
+
+#[test]
+fn bezier_handles_curve_both_sides_and_survive_save() {
+    let mut mesh = MeshWarp::identity(3, 3).with_interpolation(MeshInterpolation::Bezier);
+    let mut pair = mesh.handles(1, 1).unwrap();
+    pair[0].y = 0.08;
+    mesh.set_handles(1, 1, Some(pair));
+    assert!(!mesh.is_identity());
+    mesh.validate().unwrap();
+    let restored: MeshWarp = serde_json::from_str(&serde_json::to_string(&mesh).unwrap()).unwrap();
+    assert_eq!(mesh, restored);
+    for (x, y) in [(0.25, 0.47), (0.75, 0.53)] {
+        let p = CalibrationPoint::new(x, 0.5);
+        let dest = restored.destination_at(p).unwrap();
+        assert!((dest.y - y).abs() < 0.00001);
+        let src = restored.source_at(dest).unwrap();
+        assert!((src.y - 0.5).abs() < 0.00001);
+    }
+    pair[0].x = -0.4;
+    mesh.set_handles(1, 1, Some(pair));
+    assert!(mesh.validate().is_err());
+    mesh.set_handles(1, 1, None);
+    assert!(mesh.is_identity());
+}

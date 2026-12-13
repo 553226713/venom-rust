@@ -1,6 +1,7 @@
 use eframe::egui_wgpu::wgpu;
 
 pub(super) struct BlendPipeline {
+    pub(super) warp: std::sync::OnceLock<crate::warp_map::WarpMap>,
     pub(super) pipeline: wgpu::RenderPipeline,
     pub(super) layout: wgpu::BindGroupLayout,
     pub(super) sampler: wgpu::Sampler,
@@ -44,6 +45,7 @@ impl BlendPipeline {
         });
         let layout = pipeline.get_bind_group_layout(0);
         Self {
+            warp: Default::default(),
             pipeline,
             layout,
             sampler,

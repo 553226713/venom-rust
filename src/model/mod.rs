@@ -15,11 +15,15 @@ mod outline;
 pub use outline::{BezierNode, Outline, ProjectionShape};
 mod output_processing;
 mod output_test_pattern;
-pub use output_processing::{BlackLevel, BlendEdge, ColorCorrection, EdgeBlend, OutputRotation};
+pub use output_processing::{
+    BlackLevel, BlendEdge, BlendOverlap, ColorCorrection, EdgeBlend, OutputRotation,
+};
 pub use output_test_pattern::OutputTestPattern;
 mod program;
 mod project;
+mod scene3d;
 mod scene_cue;
+pub use scene3d::{MeshModel, Primitive, Projector, SceneObject};
 mod section_end;
 mod show;
 mod show_section;
@@ -44,8 +48,8 @@ pub use image_format::ImageFormat;
 pub use media_end::MediaEnd;
 pub use program::Program;
 pub use project::{
-    MediaCue, PlacementFit, Project, ProjectAsset, ProjectLayer, Stage, StageOutput, TrackColor,
-    TrackSettings, VisualPlacement,
+    CalibrationPreset, MediaCue, PlacementFit, Project, ProjectAsset, ProjectLayer, Stage,
+    StageOutput, TrackColor, TrackSettings, VisualPlacement,
 };
 pub use scene_cue::{SceneCue, scene_cues};
 pub use section_end::SectionEnd;

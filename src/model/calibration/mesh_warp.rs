@@ -7,10 +7,17 @@ pub const MAX_GRID_SIZE: u8 = 64;
 pub const PRESET_GRID_SIZE: u8 = 12;
 const AREA_EPSILON: f64 = 1.0e-7;
 
-/// A regular control lattice for 2D mesh warping.
+mod bezier;
+mod source_grid;
+
+fn uniform(axes: &[Vec<f32>; 2]) -> bool {
+    axes.iter().all(Vec::is_empty)
+}
+
+/// A control lattice for 2D mesh warping.
 ///
 /// `points` is row-major and stores destination positions in normalized
-/// output coordinates. Source grid coordinates are always evenly spaced.
+/// output coordinates. Empty source axes imply even spacing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MeshWarp {
@@ -18,6 +25,10 @@ pub struct MeshWarp {
     pub cols: u8,
     #[serde(default)]
     pub interpolation: MeshInterpolation,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tangents: Vec<Option<[CalibrationPoint; 2]>>,
+    #[serde(default, skip_serializing_if = "uniform")]
+    pub source_axes: [Vec<f32>; 2],
     pub points: Vec<CalibrationPoint>,
 }
 
@@ -38,6 +49,8 @@ impl MeshWarp {
             rows,
             cols,
             interpolation: MeshInterpolation::Bilinear,
+            tangents: Vec::new(),
+            source_axes: Default::default(),
             points,
         }
     }
@@ -62,6 +75,8 @@ impl MeshWarp {
             rows,
             cols,
             interpolation: MeshInterpolation::Bilinear,
+            tangents: Vec::new(),
+            source_axes: Default::default(),
             points,
         }
     }
@@ -71,22 +86,30 @@ impl MeshWarp {
     pub fn resized(&self, rows: u8, cols: u8) -> Self {
         let rows = rows.clamp(MIN_GRID_SIZE, MAX_GRID_SIZE);
         let cols = cols.clamp(MIN_GRID_SIZE, MAX_GRID_SIZE);
-        let mut points = Vec::with_capacity(usize::from(rows) * usize::from(cols));
-        for row in 0..rows {
-            for col in 0..cols {
-                let source = CalibrationPoint::new(
-                    f32::from(col) / f32::from(cols - 1),
-                    f32::from(row) / f32::from(rows - 1),
-                );
-                points.push(self.destination_at(source).unwrap_or(source));
+        if (rows, cols) == (self.rows, self.cols) {
+            return self.clone();
+        }
+        let mut next = Self::identity(rows, cols).with_interpolation(self.interpolation);
+        for (axis, count) in [cols, rows].into_iter().enumerate() {
+            if count == [self.cols, self.rows][axis] {
+                next.source_axes[axis] = self.source_axes[axis].clone();
+            } else if !self.source_axes[axis].is_empty() {
+                let lines: Vec<_> = (0..count)
+                    .map(|i| self.sample_axis(axis, f32::from(i) / f32::from(count - 1)))
+                    .collect();
+                if lines.windows(2).all(|w| w[1] - w[0] >= 0.001) {
+                    next.source_axes[axis] = lines;
+                }
             }
         }
-        Self {
-            rows,
-            cols,
-            interpolation: self.interpolation,
-            points,
+        for row in 0..usize::from(rows) {
+            for col in 0..usize::from(cols) {
+                let source =
+                    CalibrationPoint::new(next.source_line(0, col), next.source_line(1, row));
+                next.set_point(row, col, self.destination_at(source).unwrap_or(source));
+            }
         }
+        next
     }
 
     pub fn with_interpolation(mut self, interpolation: MeshInterpolation) -> Self {
@@ -136,17 +159,17 @@ impl MeshWarp {
         }
         match self.interpolation {
             MeshInterpolation::Bilinear => self.bilinear_destination_at(source),
-            MeshInterpolation::Cubic => self.cubic_destination_at(source),
+            MeshInterpolation::Cubic | MeshInterpolation::Bezier => {
+                self.cubic_destination_at(source)
+            }
         }
     }
 
     fn bilinear_destination_at(&self, source: CalibrationPoint) -> Option<CalibrationPoint> {
         let max_col = usize::from(self.cols - 1);
         let max_row = usize::from(self.rows - 1);
-        let gx = source.x64() * max_col as f64;
-        let gy = source.y64() * max_row as f64;
-        let (col, u) = cell_axis(gx, max_col);
-        let (row, v) = cell_axis(gy, max_row);
+        let (col, u) = self.locate(0, source.x64(), max_col)?;
+        let (row, v) = self.locate(1, source.y64(), max_row)?;
         let p00 = self.point(row, col)?;
         let p10 = self.point(row, col + 1)?;
         let p01 = self.point(row + 1, col)?;
@@ -167,7 +190,9 @@ impl MeshWarp {
         }
         match self.interpolation {
             MeshInterpolation::Bilinear => self.bilinear_source_at(destination),
-            MeshInterpolation::Cubic => self.cubic_source_at(destination),
+            MeshInterpolation::Cubic | MeshInterpolation::Bezier => {
+                self.cubic_source_at(destination)
+            }
         }
     }
 
@@ -182,8 +207,8 @@ impl MeshWarp {
                 let p01 = self.point(row + 1, col)?;
                 let p11 = self.point(row + 1, col + 1)?;
                 if let Some((u, v)) = inverse_bilinear([p00, p10, p11, p01], destination) {
-                    let x = (col as f32 + u) / f32::from(self.cols - 1);
-                    let y = (row as f32 + v) / f32::from(self.rows - 1);
+                    let x = self.source_line(0, col) * (1.0 - u) + self.source_line(0, col + 1) * u;
+                    let y = self.source_line(1, row) * (1.0 - v) + self.source_line(1, row + 1) * v;
                     return Some(CalibrationPoint::new(x, y));
                 }
             }
@@ -194,10 +219,11 @@ impl MeshWarp {
     fn cubic_destination_at(&self, source: CalibrationPoint) -> Option<CalibrationPoint> {
         let max_col = usize::from(self.cols - 1);
         let max_row = usize::from(self.rows - 1);
-        let gx = source.x64() * max_col as f64;
-        let gy = source.y64() * max_row as f64;
-        let (col, u) = cell_axis(gx, max_col);
-        let (row, v) = cell_axis(gy, max_row);
+        let (col, u) = self.locate(0, source.x64(), max_col)?;
+        let (row, v) = self.locate(1, source.y64(), max_row)?;
+        if self.interpolation == MeshInterpolation::Bezier {
+            return self.patch(row, col, u, v);
+        }
         let columns = [
             col as isize - 1,
             col as isize,
@@ -297,6 +323,11 @@ impl MeshWarp {
     }
 
     pub fn is_identity(&self) -> bool {
+        if !uniform(&self.source_axes)
+            || (self.interpolation == MeshInterpolation::Bezier && !self.tangents.is_empty())
+        {
+            return false;
+        }
         let identity = Self::identity(self.rows, self.cols);
         self.points.len() == identity.points.len()
             && self
@@ -310,7 +341,7 @@ impl MeshWarp {
 
     pub fn validate(&self) -> Result<(), CalibrationError> {
         self.validate_geometry()?;
-        if self.interpolation == MeshInterpolation::Cubic {
+        if self.interpolation != MeshInterpolation::Bilinear {
             self.validate_cubic_surface()?;
         }
         Ok(())
@@ -328,7 +359,19 @@ impl MeshWarp {
         {
             return Err(CalibrationError::InvalidMesh);
         }
-        if !self.points.iter().all(|point| point.is_finite()) {
+        if !self.valid_axes()
+            || (!self.tangents.is_empty() && self.tangents.len() != self.points.len())
+        {
+            return Err(CalibrationError::InvalidMesh);
+        }
+        if !self
+            .tangents
+            .iter()
+            .flatten()
+            .flatten()
+            .all(|p| p.is_finite())
+            || !self.points.iter().all(|point| point.is_finite())
+        {
             return Err(CalibrationError::NonFinite);
         }
         let mut direction = 0.0_f64;
@@ -384,8 +427,10 @@ impl MeshWarp {
         let epsilon = 1.0e-4;
         for row in 0..=steps {
             for col in 0..=steps {
-                let source =
-                    CalibrationPoint::new(col as f32 / steps as f32, row as f32 / steps as f32);
+                let source = CalibrationPoint::new(
+                    self.sample_axis(0, col as f32 / steps as f32),
+                    self.sample_axis(1, row as f32 / steps as f32),
+                );
                 let current = self
                     .cubic_destination_at(source)
                     .ok_or(CalibrationError::FoldedMesh)?;
@@ -402,7 +447,7 @@ impl MeshWarp {
                 let determinant = (f64::from(dx.x) * f64::from(dy.y)
                     - f64::from(dx.y) * f64::from(dy.x))
                     / f64::from(epsilon).powi(2);
-                if determinant <= AREA_EPSILON {
+                if !determinant.is_finite() || determinant <= AREA_EPSILON {
                     return Err(CalibrationError::FoldedMesh);
                 }
             }

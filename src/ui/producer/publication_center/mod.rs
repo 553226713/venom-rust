@@ -34,6 +34,9 @@ pub(super) enum Action {
 }
 
 pub struct PublicationCenter {
+    pub deploy: Option<(u64, bool)>,
+    sending: Option<std::thread::JoinHandle<io::Result<String>>>,
+    archiving: Option<std::thread::JoinHandle<io::Result<PathBuf>>>,
     project_path: PathBuf,
     publisher: AssetPublisher,
     index: PublicationIndex,
@@ -55,6 +58,9 @@ impl PublicationCenter {
             .and_then(|publication| publication.label.clone())
             .unwrap_or_default();
         Ok(Self {
+            deploy: None,
+            sending: None,
+            archiving: None,
             project_path: std::path::absolute(project_path)?,
             publisher,
             index,
@@ -67,6 +73,97 @@ impl PublicationCenter {
         })
     }
 
+    fn delivery(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, document: Option<&Document>) {
+        if let Some(worker) = &self.archiving {
+            ui.label(tr("Exporting project archive…"));
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            if worker.is_finished() {
+                match self
+                    .archiving
+                    .take()
+                    .unwrap()
+                    .join()
+                    .unwrap_or_else(|_| Err(io::Error::other(tr("File operation interrupted"))))
+                {
+                    Ok(path) => {
+                        self.notice = Some(message(
+                            "Archive saved to {path}",
+                            &[("path", &path.display())],
+                        ))
+                    }
+                    Err(e) => self.error = Some(e.to_string()),
+                }
+            }
+        } else if let Some(doc) = document
+            && ui
+                .button(tr("Archive draft and selected version…"))
+                .clicked()
+            && let Some(parent) = rfd::FileDialog::new().pick_folder()
+        {
+            self.error = None;
+            self.notice = None;
+            let revision = self.selected;
+            let doc = doc.clone();
+            self.archiving = Some(std::thread::spawn(move || {
+                venom::asset_manager::archive_project(doc.project(), doc.path(), &parent, revision)
+            }));
+        }
+        if let Some(worker) = &self.sending {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            ui.label(tr("Preparing deployment…"));
+            if worker.is_finished() {
+                match self
+                    .sending
+                    .take()
+                    .unwrap()
+                    .join()
+                    .unwrap_or_else(|_| Err(io::Error::other(tr("File operation interrupted"))))
+                {
+                    Ok(result) => self.notice = Some(result),
+                    Err(e) => self.error = Some(e.to_string()),
+                }
+            }
+        } else if let (Some(revision), Some(doc), Ok(devices)) =
+            (self.selected, document, crate::local_show::Devices::load())
+            && devices.has_target()
+        {
+            let target = devices.target();
+            if ui
+                .button(message(
+                    "Deploy and play on {target}",
+                    &[("target", &target)],
+                ))
+                .clicked()
+            {
+                let doc = doc.clone();
+                self.error = None;
+                self.notice = None;
+                self.sending = Some(std::thread::spawn(move || {
+                    devices
+                        .deploy_version(doc, revision)
+                        .map(|r| format!("{target} · {r}"))
+                }));
+            }
+        }
+        if let Some(revision) = self.selected {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(tr("Deploy and play")).clicked() {
+                    self.deploy = Some((revision, false))
+                }
+                if let Ok(Some(show)) = crate::local_show::LocalShow::connect() {
+                    if ui.button(tr("Switch after loop")).clicked() {
+                        self.deploy = Some((revision, true))
+                    }
+                    ui.label(format!(
+                        "{} · {} · v{}",
+                        tr("On air"),
+                        show.name,
+                        show.revision
+                    ));
+                }
+            });
+        }
+    }
     /// Returns true when the dialog should close.
     pub fn show(&mut self, ctx: &egui::Context, document: Option<&Document>) -> bool {
         let width = (ctx.content_rect().width() - 96.0).clamp(520.0, 720.0);
@@ -88,6 +185,7 @@ impl PublicationCenter {
             self.table(ui);
             ui.add_space(6.0);
             self.actions(ui, &mut action);
+            self.delivery(ui,ctx,document);
             if let Some(error) = &self.error {
                 ui.label(
                     RichText::new(error)

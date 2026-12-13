@@ -62,7 +62,33 @@ pub fn save(path: &Path, project: &Project) -> io::Result<()> {
 
 fn write_project(path: &Path, project: &Project, replace: bool) -> io::Result<()> {
     validate(project)?;
-    let mut bytes = serde_json::to_vec_pretty(project).map_err(json_error)?;
+    write_json(path, project, replace)
+}
+
+pub fn load_preset(path: &Path) -> io::Result<crate::model::CalibrationPreset> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Calibration preset is too large",
+        ));
+    }
+    let preset = serde_json::from_slice(&bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid calibration preset"))?;
+    super::validate_preset(&preset)?;
+    Ok(preset)
+}
+
+pub fn export_preset(path: &Path, preset: &crate::model::CalibrationPreset) -> io::Result<()> {
+    super::validate_preset(preset)?;
+    write_json(path, preset, false)
+}
+
+fn write_json(path: &Path, value: &impl serde::Serialize, replace: bool) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(value).map_err(json_error)?;
     bytes.push(b'\n');
     if bytes.len() as u64 > MAX_BYTES {
         return Err(io::Error::new(

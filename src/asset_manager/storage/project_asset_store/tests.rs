@@ -165,6 +165,8 @@ fn cleanup_removes_only_unreferenced_objects_and_posters() {
         asset_folders: Vec::new(),
         layers: Vec::new(),
         stage: Default::default(),
+        scene_objects: vec![],
+        calibration_presets: vec![],
         timeline_settings: Default::default(),
     };
 
@@ -200,6 +202,8 @@ fn cleanup_keeps_content_pinned_by_a_published_revision() {
         asset_folders: Vec::new(),
         layers: Vec::new(),
         stage: Default::default(),
+        scene_objects: vec![],
+        calibration_presets: vec![],
         timeline_settings: Default::default(),
     };
 

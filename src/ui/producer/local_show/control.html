@@ -1,0 +1,38 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
+<title>Venom · [[Live control]]</title>
+<style>
+body{background:#10151b;color:#e3ebf4;max-width:46rem;margin:8vh auto;padding:1rem;font:16px system-ui}
+header{color:#71b9fa;letter-spacing:.05em}h1{overflow-wrap:anywhere}article{padding:1rem;background:#202832;border-radius:12px;margin:1rem 0}
+button{background:#294562;color:white;border:0;padding:.9rem 1.4rem;border-radius:8px;font-size:1rem;margin:.3rem}
+button:disabled{opacity:.36}button:enabled{cursor:pointer}button:enabled:hover{background:#236aba}
+#fault{color:#ffbb63}#outputs,small{color:#afbecc}p{overflow-wrap:anywhere}#state{font:1.4rem monospace}
+</style>
+<header>VENOM / [[Live control]]</header><h1>…</h1>
+<p id=outputs></p><article><div id=state></div><p id=nodes></p><small></small></article>
+<div id=actions><button disabled data-c=Play>[[Play]]</button><button disabled data-c=Pause>[[Pause]]</button><button disabled data-c=Go>[[GO]]</button><button disabled data-c=Stop>[[Stop playback]]</button></div>
+<p id=fault role=status></p>
+<script>
+const $=s=>document.querySelector(s),buttons=document.querySelectorAll('button'),key=location.hash.slice(1);
+const states={Playing:"[[Playing]]",Paused:"[[Paused]]",Stopped:"[[Stopped]]",Ended:"[[Ended]]",WaitingForGo:"[[WaitingForGo]]"};
+let latest,busy=false,notice=0;
+async function call(body){
+ const r=await fetch('/control',{method:'POST',headers:{Authorization:'Bearer '+key},body,signal:AbortSignal.timeout(5000)});
+ if(!r.ok)throw Error();return r.json()
+}
+async function refresh(cmd){
+ if(busy)return;busy=true;
+ try{
+  if(cmd){buttons.forEach(b=>b.disabled=true);await call(JSON.stringify([latest.session,latest.revision,latest.next,cmd]))}
+  const data=await call('status');latest=data;
+  $('h1').textContent=data.name+' · v'+data.revision;
+  $('#outputs').textContent=data.outputs.join(' · ');
+  $('#state').textContent=states[data.playback.state]+' · [[Frame]] '+data.playback.frame+(data.black?' · [[Blackout]]':'');
+  $('#nodes').replaceChildren(...data.nodes.map(n=>{const p=document.createElement('p');p.textContent=n.id+' · '+(!n.online?'[[Runner offline]]':n.output_error||n.asset_error||(n.ready?'[[Ready]]':'[[Waiting]]'))+' · '+(n.playback?.frame??'—');return p}));
+  $('small').textContent=new Date().toLocaleTimeString();
+  buttons.forEach(b=>b.disabled=!data.control);
+  if(Date.now()>notice)$('#fault').textContent='';
+ }catch{buttons.forEach(b=>b.disabled=true);notice=Date.now()+2500;$('#fault').textContent=cmd?'[[Command rejected]]':'[[Connection lost · last known status]]'}
+ finally{busy=false}
+}
+buttons.forEach(b=>b.onclick=()=>refresh(b.dataset.c));refresh();setInterval(()=>refresh(),750);
+</script>

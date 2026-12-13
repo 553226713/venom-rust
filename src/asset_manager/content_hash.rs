@@ -7,7 +7,7 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-pub(crate) fn sha256(path: &Path) -> io::Result<String> {
+pub fn sha256(path: &Path) -> io::Result<String> {
     let mut hasher = Sha256::new();
     io::copy(&mut File::open(path)?, &mut hasher)?;
     Ok(format!("{:x}", hasher.finalize()))
@@ -46,7 +46,10 @@ pub(crate) fn copy_with_hash(
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-pub(crate) fn cache_filename(id: &str, extension: &str) -> Option<String> {
+pub fn cache_filename(id: &str, extension: &str) -> Option<String> {
+    if extension.is_empty() || !extension.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
     let valid = id.len() == 64
         && id
             .bytes()

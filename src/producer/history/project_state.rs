@@ -40,7 +40,9 @@ impl ProjectState {
             assets: before.assets != project.assets,
             folders: before.asset_folders != project.asset_folders,
             layers: before.layers != project.layers,
-            stage: before.stage != project.stage,
+            stage: before.stage != project.stage
+                || before.scene_objects != project.scene_objects
+                || before.calibration_presets != project.calibration_presets,
             settings: before.timeline_settings != project.timeline_settings,
         }
     }
@@ -68,6 +70,13 @@ fn estimate_project(project: &Project) -> usize {
         + estimate_folders(&project.asset_folders)
         + estimate_layers(&project.layers)
         + estimate_stage(&project.stage)
+        + project
+            .scene_objects
+            .iter()
+            .map(|o| size_of::<crate::model::SceneObject>() + o.name.len() + o.id.len())
+            .sum::<usize>()
+        + project.calibration_presets.len()
+            * size_of::<std::sync::Arc<crate::model::CalibrationPreset>>()
         + project
             .timeline_settings
             .markers

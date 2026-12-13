@@ -1,0 +1,149 @@
+{
+  "format_version": 1,
+  "id": "b33e05ba-c78d-4781-ab46-6e909d0da75d",
+  "name": "双投影舞台",
+  "frame_rate": {
+    "numerator": 30,
+    "denominator": 1
+  },
+  "assets": [
+    {
+      "id": "8b80358a-a75d-4814-b927-4ad57d432655",
+      "name": "TwistedColumn.obj",
+      "source": "stage-demo.assets/objects/14/14e2238340986b2682be1d7d9cbadbd342f357abbfd2d9eab324d1f52a6f005c.obj",
+      "content": {
+        "File": {
+          "id": "14e2238340986b2682be1d7d9cbadbd342f357abbfd2d9eab324d1f52a6f005c",
+          "extension": "obj"
+        }
+      },
+      "managed": true,
+      "size_bytes": 11488
+    },
+    {
+      "id": "99dc5dc7-73cc-467e-bbc9-615091ccf01f",
+      "name": "blue-grid.png",
+      "source": "stage-demo.assets/objects/2a/2a225fe9382ca38951e89d790fb8b62fc33f1ce5911c9f9e867f157b30542232.png",
+      "content": {
+        "Image": {
+          "id": "2a225fe9382ca38951e89d790fb8b62fc33f1ce5911c9f9e867f157b30542232",
+          "format": "Png"
+        }
+      },
+      "managed": true,
+      "size_bytes": 4709,
+      "metadata": {
+        "width": 1280,
+        "height": 720
+      }
+    },
+    {
+      "id": "9c16e861-a736-42e4-8a39-fd2ba4e48949",
+      "name": "motion.mp4",
+      "source": "stage-demo.assets/objects/21/2134f4517d57c019396b04506a998b57f13ed76a904653bc22d10fc4078de057.mp4",
+      "content": {
+        "Media": {
+          "id": "2134f4517d57c019396b04506a998b57f13ed76a904653bc22d10fc4078de057",
+          "format": "mp4"
+        }
+      },
+      "managed": true,
+      "size_bytes": 3136320,
+      "metadata": {
+        "width": 1280,
+        "height": 720,
+        "duration": {
+          "secs": 8,
+          "nanos": 0
+        },
+        "frame_rate": {
+          "numerator": 30,
+          "denominator": 1
+        },
+        "video_codec": "h264",
+        "pixel_format": "yuv420p"
+      }
+    },
+    {
+      "id": "850b3107-175c-4856-9dcf-9e1de64db545",
+      "name": "warm-grid.png",
+      "source": "stage-demo.assets/objects/44/4451c1f120ed1a9adbf5565e874e768635ba98cb9bfba69a0a1edf03e527ae22.png",
+      "content": {
+        "Image": {
+          "id": "4451c1f120ed1a9adbf5565e874e768635ba98cb9bfba69a0a1edf03e527ae22",
+          "format": "Png"
+        }
+      },
+      "managed": true,
+      "size_bytes": 4713,
+      "metadata": {
+        "width": 1280,
+        "height": 720
+      }
+    }
+  ],
+  "layers": [
+    {
+      "id": "b57122b5-cd63-44cd-8eda-65768db41c3a",
+      "name": "节目",
+      "cues": [
+        {
+          "id": "58ac2d6b-0490-4cba-a043-f46957e8beb0",
+          "start_frame": 0,
+          "duration_frames": 90,
+          "source_in_frame": 0,
+          "asset_id": "99dc5dc7-73cc-467e-bbc9-615091ccf01f",
+          "output_id": null
+        },
+        {
+          "id": "30931514-31c5-4fdc-8027-4351f2f8dc76",
+          "start_frame": 90,
+          "duration_frames": 90,
+          "source_in_frame": 0,
+          "asset_id": "9c16e861-a736-42e4-8a39-fd2ba4e48949",
+          "output_id": null
+        },
+        {
+          "id": "1d192b10-6db7-434c-90b9-fb5c55b7aa12",
+          "start_frame": 180,
+          "duration_frames": 90,
+          "source_in_frame": 0,
+          "asset_id": "850b3107-175c-4856-9dcf-9e1de64db545",
+          "output_id": null
+        }
+      ]
+    }
+  ],
+  "stage": {
+    "width": 1920,
+    "height": 1080,
+    "outputs": []
+  },
+  "scene_objects": [
+    {
+      "id": "355b097f-df08-47e0-b830-aa052049ce7e",
+      "name": "平面 1",
+      "shape": {
+        "type": "plane",
+        "width": 10.0,
+        "height": 5.0
+      },
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true
+    }
+  ]
+}

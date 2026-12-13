@@ -1,5 +1,7 @@
 //! Editable show data. Cluster snapshots carry the current runtime show separately.
 
+mod calibration_preset;
+pub use calibration_preset::CalibrationPreset;
 mod media_cue;
 mod placement_fit;
 mod project_asset;
@@ -34,6 +36,10 @@ pub struct Project {
     pub asset_folders: Vec<AssetFolder>,
     pub layers: Vec<ProjectLayer>,
     pub stage: Stage,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scene_objects: Vec<super::SceneObject>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calibration_presets: Vec<std::sync::Arc<CalibrationPreset>>,
     #[serde(default, skip_serializing_if = "TimelineSettings::is_default")]
     pub timeline_settings: TimelineSettings,
 }

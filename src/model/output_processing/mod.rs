@@ -1,5 +1,7 @@
 mod black_level;
 mod blend_edge;
+mod blend_overlap;
+pub use blend_overlap::BlendOverlap;
 mod color_correction;
 mod edge_blend;
 mod output_rotation;

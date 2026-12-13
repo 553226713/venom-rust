@@ -5,9 +5,13 @@ use crate::{
     model::AssetRef,
 };
 
-pub(super) struct PreparedMedia {
-    visual: VisualMedia,
-    audio: Option<Arc<PcmTrack>>,
+pub(super) enum PreparedMedia {
+    Verified,
+    Model(Arc<crate::model::MeshModel>),
+    Media {
+        visual: VisualMedia,
+        audio: Option<Arc<PcmTrack>>,
+    },
 }
 
 impl PreparedMedia {
@@ -23,18 +27,27 @@ impl PreparedMedia {
             }
             _ => None,
         };
-        Ok(Self { visual, audio })
+        Ok(Self::Media { visual, audio })
     }
 
     pub(super) fn frame_at(&self, position: Duration) -> Option<Arc<VideoFrame>> {
-        self.visual.frame_at(position)
+        match self {
+            Self::Media { visual, .. } => visual.frame_at(position),
+            _ => None,
+        }
     }
 
     pub(super) fn error(&self) -> Option<String> {
-        self.visual.error()
+        match self {
+            Self::Media { visual, .. } => visual.error(),
+            _ => None,
+        }
     }
 
     pub(super) fn audio(&self) -> Option<Arc<PcmTrack>> {
-        self.audio.clone()
+        match self {
+            Self::Media { audio, .. } => audio.clone(),
+            _ => None,
+        }
     }
 }

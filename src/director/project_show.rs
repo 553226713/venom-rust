@@ -52,6 +52,12 @@ fn build_project_show(
         .iter()
         .flat_map(|layer| layer.cues.iter())
         .filter_map(|cue| cue.asset_id.as_deref())
+        .chain(
+            project
+                .scene_objects
+                .iter()
+                .filter_map(|o| o.shape.asset_id()),
+        )
         .collect();
     let mut assets = BTreeMap::new();
     let mut video_durations = BTreeMap::new();
@@ -106,6 +112,7 @@ fn build_project_show(
                 },
                 hidden: layers.is_empty(),
                 program: Some(Arc::new(Program {
+                    scene_objects: project.scene_objects,
                     project_id: project.id,
                     stage: project.stage,
                     layers,
@@ -132,6 +139,12 @@ fn prepare_cache_file(
     if destination.is_file() && sha256(&destination)? == expected {
         return Ok(());
     }
+    if fs2::available_space(cache)? < source.metadata()?.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::StorageFull,
+            crate::localization::tr("Insufficient deployment disk space"),
+        ));
+    }
     let temporary = cache.join(format!(".{filename}.{}.part", uuid::Uuid::new_v4()));
     let result = (|| {
         let id = copy_with_hash(source, &temporary, &AtomicBool::new(false), &mut |_, _| {})?;
@@ -150,4 +163,45 @@ fn prepare_cache_file(
         let _ = fs::remove_file(&temporary);
     }
     result
+}
+
+/// Resolve the immutable publication against the project store, including
+/// objects no longer referenced by the editable timeline.
+pub fn prepare_revision(
+    project: &Project,
+    path: &Path,
+    cache: &Path,
+    revision: u64,
+) -> io::Result<Show> {
+    use crate::asset_manager::{AssetPublisher, ProjectAssetStore};
+    let show = AssetPublisher::new(path)?.load_show(revision)?;
+    let manifest = show
+        .asset_manifest
+        .as_ref()
+        .filter(|m| m.show_id == project.id && m.show_revision == revision)
+        .ok_or_else(|| io::Error::other("Publication does not match this project"))?;
+    let store = ProjectAssetStore::new(path)?;
+    for item in &manifest.assets {
+        let content = &item.content;
+        let Some(hash) = content.content_id() else {
+            continue;
+        };
+        let name = content
+            .extension()
+            .filter(|ext| !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .and_then(|ext| cache_filename(hash, ext))
+            .ok_or_else(|| io::Error::other("Invalid publication asset"))?;
+        let source = project
+            .assets
+            .iter()
+            .find(|a| a.content.content_id() == Some(hash))
+            .map(|a| project_file::asset_path(path, a))
+            .filter(|p| p.is_file())
+            .unwrap_or(store.object_path(content)?);
+        if sha256(&source)? != hash {
+            return Err(io::Error::other(format!("Invalid asset: {}", item.name)));
+        }
+        prepare_cache_file(&source, cache, &name, Some(hash))?;
+    }
+    Ok(show)
 }

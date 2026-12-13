@@ -1,11 +1,18 @@
+mod scene_object;
+pub use scene_object::SceneObjectEditor;
 mod asset;
 mod cue;
 mod marker;
 mod multi;
 mod output;
+mod output_black;
+mod output_blend;
+mod output_color;
 mod output_mesh;
+mod output_presets;
 mod placement;
 mod project;
+mod projector;
 mod section;
 mod stage;
 mod surface;

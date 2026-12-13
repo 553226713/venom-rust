@@ -28,6 +28,7 @@ pub enum MediaAction {
     },
     DeleteFolder(String),
     Verify,
+    RelinkFolder,
     Collect,
     Clean,
     Publish,

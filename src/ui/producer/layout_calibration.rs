@@ -104,17 +104,17 @@ fn draw_mesh_grid(
     let cells = rows.max(cols).saturating_sub(1);
     let per_cell = match mesh.interpolation {
         MeshInterpolation::Bilinear => 1,
-        MeshInterpolation::Cubic if cells <= 12 => 8,
-        MeshInterpolation::Cubic if cells <= 32 => 4,
-        MeshInterpolation::Cubic => 1,
+        _ if cells <= 12 => 8,
+        _ if cells <= 32 => 4,
+        _ => 3,
     };
     let stroke = Stroke::new(1.0, color.linear_multiply(0.5));
     for row in 0..rows {
-        let v = row as f32 / (rows - 1) as f32;
+        let v = mesh.source_line(1, row);
         let segments = (cols - 1) * per_cell;
         let line: Vec<_> = (0..=segments)
             .filter_map(|step| {
-                let u = step as f32 / segments as f32;
+                let u = mesh.sample_axis(0, step as f32 / segments as f32);
                 calibration
                     .destination_at(CalibrationPoint::new(u, v))
                     .filter(|point| point.is_finite())
@@ -126,11 +126,11 @@ fn draw_mesh_grid(
         }
     }
     for col in 0..cols {
-        let u = col as f32 / (cols - 1) as f32;
+        let u = mesh.source_line(0, col);
         let segments = (rows - 1) * per_cell;
         let line: Vec<_> = (0..=segments)
             .filter_map(|step| {
-                let v = step as f32 / segments as f32;
+                let v = mesh.sample_axis(1, step as f32 / segments as f32);
                 calibration
                     .destination_at(CalibrationPoint::new(u, v))
                     .filter(|point| point.is_finite())

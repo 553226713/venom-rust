@@ -6,7 +6,7 @@ use std::{
 use venom::localization::tr;
 
 use eframe::egui;
-use venom::model::{Project, StageOutput};
+use venom::model::Project;
 
 use crate::{
     binding_save::BindingSave,
@@ -101,10 +101,12 @@ impl LayoutRouting {
         }
     }
 
-    pub fn label(&self, output: &StageOutput) -> &str {
-        self.draft.get(&output.id).map_or(tr("Off"), Target::label)
+    pub fn display(&self, id: &str) -> Option<&Display> {
+        let Target::Fullscreen(name) = self.draft.get(id)? else {
+            return None;
+        };
+        self.displays.iter().find(|d| &d.name == name)
     }
-
     pub fn prepare_save(&mut self, project: &Project) -> io::Result<Option<BindingSave>> {
         if !self.unsaved(project) {
             return Ok(None);

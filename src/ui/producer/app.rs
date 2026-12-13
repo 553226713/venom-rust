@@ -6,12 +6,16 @@ use std::{
 };
 use venom::localization::tr;
 
+mod backups;
 mod clipboard;
+mod console;
+use console::Console;
 mod history;
 mod inspector;
 mod media_assets;
 mod playback_panels;
 mod projects;
+mod recovery;
 mod save_project;
 mod stage;
 mod timeline;
@@ -57,8 +61,10 @@ pub struct ProducerApp {
     inspector: InspectorPanel,
     selection: Selection,
     live: LivePanel,
+    console: Console,
     publications: Option<PublicationCenter>,
     media_library: MediaLibrary,
+    importing_model: bool,
     media_import: Option<MediaImportJob>,
     after_cue_edit: Option<(String, u64)>,
     clipboard_target: Option<(std::time::Instant, ClipboardTarget)>,
@@ -78,6 +84,7 @@ pub struct ProducerApp {
     pending_binding_save: Option<super::binding_save::BindingSave>,
     opening_project: bool,
     history_open: bool,
+    recovery: recovery::Recovery,
 }
 
 impl ProducerApp {
@@ -91,8 +98,10 @@ impl ProducerApp {
             inspector: InspectorPanel::default(),
             selection: Selection::default(),
             live: LivePanel::default(),
+            console: Console::default(),
             publications: None,
             media_library: MediaLibrary::default(),
+            importing_model: false,
             media_import: None,
             after_cue_edit: None,
             clipboard_target: None,
@@ -116,6 +125,7 @@ impl ProducerApp {
             pending_binding_save: None,
             opening_project: false,
             history_open: false,
+            recovery: Default::default(),
         };
         if let Some(path) = path {
             app.perform(PendingAction::Open(path), ctx);
@@ -178,6 +188,8 @@ impl ProducerApp {
                 result = result.map(|message| format!("{message} · {detail}"));
             }
             if switched || opened {
+                self.recovery = Default::default();
+                self.live.cancel_start();
                 self.stage.discard_routing();
                 self.transport = PreviewTransport::default();
                 self.position = self.transport.snapshot(document.project());
@@ -223,6 +235,7 @@ impl ProducerApp {
             && document.project() == &saved_project
         {
             document.mark_saved();
+            self.recovery.discard();
         }
         if let Some(save) = self.pending_binding_save.take()
             && success
@@ -285,11 +298,13 @@ impl ProducerApp {
                 self.opening_project = self.job.is_some();
             }
             PendingAction::Home => {
+                self.live.cancel_start();
+                self.console.reset_message();
                 self.document = None;
                 self.selection = Selection::default();
                 self.stage.discard_routing();
                 self.status = None;
-                self.stage.show_preview();
+
                 self.ribbon.show_project_tab();
             }
             PendingAction::Close => {
@@ -347,9 +362,44 @@ impl ProducerApp {
             return;
         };
         match kind {
+            PickerKind::ImportPreset => match venom::project_file::load_preset(&path) {
+                Ok(preset) => self.edit_preset(venom::producer::PresetEdit::Import(preset)),
+                Err(error) => self.status = Some(Err(error)),
+            },
+            PickerKind::ExportPreset(name) => {
+                if let Some(preset) = self.document.as_ref().and_then(|doc| {
+                    doc.project()
+                        .calibration_presets
+                        .iter()
+                        .find(|p| p.name == name)
+                }) {
+                    self.status = Some(
+                        venom::project_file::export_preset(&path, preset)
+                            .map(|_| {
+                                venom::localization::message(
+                                    "Calibration preset exported to {path}",
+                                    &[("path", &path.display())],
+                                )
+                            })
+                            .map_err(|e| {
+                                if e.kind() == io::ErrorKind::AlreadyExists {
+                                    io::Error::new(
+                                        e.kind(),
+                                        tr("Choose a new file name to export this preset"),
+                                    )
+                                } else {
+                                    e
+                                }
+                            }),
+                    );
+                }
+            }
             PickerKind::NewProject => self.confirm_or_perform(PendingAction::Create(path), ctx),
             PickerKind::OpenProject => self.confirm_or_perform(PendingAction::Open(path), ctx),
-            PickerKind::Import => self.start_media_import(paths, ctx),
+            PickerKind::Import | PickerKind::ImportModel => {
+                self.importing_model = matches!(kind, PickerKind::ImportModel);
+                self.start_media_import(paths, ctx);
+            }
             PickerKind::Relink(id) => self.edit_media(ctx, move |document| {
                 document.relink(&id, &path)?;
                 Ok(tr("Media relinked. Save to keep the change.").into())
@@ -392,7 +442,10 @@ impl ProducerApp {
                 self.after_save = Some(action);
                 self.save(ctx);
             }
-            Some(ConfirmAction::Secondary) => self.perform(action, ctx),
+            Some(ConfirmAction::Secondary) => {
+                self.recovery.discard();
+                self.perform(action, ctx)
+            }
             Some(ConfirmAction::Cancelled | ConfirmAction::Dismissed) => {}
             None => self.confirmation = Some(action),
         }
@@ -413,7 +466,7 @@ impl ProducerApp {
             self.position,
             selected,
             self.timeline_view.selected_ids().len(),
-            (enabled, dirty),
+            (enabled, dirty, &self.live),
         );
         let text_editing = ctx.text_edit_focused();
         let shortcut = if enabled {
@@ -497,46 +550,42 @@ impl ProducerApp {
                     });
                 }
                 RibbonCommand::History => self.history_open = !self.history_open,
-                RibbonCommand::Sections => {
-                    if let Some(document) = &self.document {
-                        let playhead = self.position.frame;
-                        let section = document
-                            .project()
-                            .timeline_settings
-                            .sections
-                            .iter()
-                            .find(|section| section.start_frame >= playhead)
-                            .or_else(|| document.project().timeline_settings.sections.last());
-                        if let Some(section) = section {
-                            self.select(
-                                SelectionTarget::Section(section.id.clone()),
-                                SelectionOrigin::Timeline,
-                            );
-                        } else {
-                            self.status = Some(Ok(tr("No sections").into()));
-                        }
+                RibbonCommand::LivePlayback => {
+                    if let Some(doc) = &self.document {
+                        self.console.reset_message();
+                        self.live
+                            .start(doc, self.stage.unsaved_routing(doc.project()));
                     }
+                    ctx.request_repaint();
                 }
-                RibbonCommand::LivePlayback => self.live.open = !self.live.open,
+                RibbonCommand::LiveResume => self.live.command(PlaybackCommand::Play),
+                RibbonCommand::LivePause => self.live.command(PlaybackCommand::Pause),
+                RibbonCommand::LiveStop => self.live.stop(),
+                RibbonCommand::LiveGo => self.live.command(PlaybackCommand::Go),
+                RibbonCommand::LiveSettings => self.live.open = !self.live.open,
                 RibbonCommand::Go => {
-                    self.stage.show_preview();
                     self.preview_command(PlaybackCommand::Go);
                 }
                 RibbonCommand::Play => {
-                    self.stage.show_preview();
                     self.preview_command(PlaybackCommand::Play);
                 }
                 RibbonCommand::Pause => self.preview_command(PlaybackCommand::Pause),
                 RibbonCommand::Stop => self.preview_command(PlaybackCommand::Stop),
-                RibbonCommand::MediaPanel => self.ribbon.show_media = !self.ribbon.show_media,
+                RibbonCommand::MediaPanel => {
+                    self.ribbon.show_media = self.stage.expanded || !self.ribbon.show_media;
+                    self.stage.expanded = false;
+                }
                 RibbonCommand::InspectorPanel => {
-                    self.ribbon.show_inspector = !self.ribbon.show_inspector
+                    self.ribbon.show_inspector = self.stage.expanded || !self.ribbon.show_inspector;
+                    self.stage.expanded = false;
                 }
                 RibbonCommand::TimelinePanel => {
-                    self.ribbon.show_timeline = !self.ribbon.show_timeline
+                    self.ribbon.show_timeline = self.stage.expanded || !self.ribbon.show_timeline;
+                    self.stage.expanded = false;
                 }
-                RibbonCommand::Surfaces => self.stage.show_surfaces(),
+                RibbonCommand::StageScene => self.stage.show_scene(),
                 RibbonCommand::ResetLayout => {
+                    self.stage.expanded = false;
                     self.ribbon.show_media = true;
                     self.ribbon.show_inspector = true;
                     self.ribbon.show_timeline = true;
@@ -608,30 +657,6 @@ impl ProducerApp {
         }
     }
 
-    fn status(&self, ui: &mut egui::Ui) {
-        if self.job.is_some() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(tr("Working…"));
-            });
-        } else if self.save_job.is_some() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(tr("Saving…"));
-            });
-        } else if let Some(status) = &self.status {
-            let text = match status {
-                Ok(message) => egui::RichText::new(tr(message)).color(theme::GOOD),
-                Err(error) => egui::RichText::new(tr(&error.to_string())).color(theme::ERROR),
-            };
-            let tooltip = text.text().to_owned();
-            ui.add(egui::Label::new(text).truncate())
-                .on_hover_text(tooltip);
-        } else {
-            ui.label(theme::muted(tr("Ready")));
-        }
-    }
-
     /// True when any modal or native picker is active.
     ///
     /// `top_modal_layer` is retained by egui across frames, so dialogs owned by
@@ -639,10 +664,11 @@ impl ProducerApp {
     /// are covered even though the app does not keep a separate flag for them.
     fn dialog_open(&self, ctx: &egui::Context) -> bool {
         self.confirmation.is_some()
+            || self.live.open
+            || self.history_open
             || self.settings.is_some()
             || self.publications.is_some()
             || self.picker.is_some()
-            || self.stage.modal_open()
             || ctx.memory(|memory| memory.top_modal_layer().is_some())
     }
 }
@@ -673,27 +699,28 @@ impl eframe::App for ProducerApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.picker = None;
                 self.settings = None;
+                self.live.open = false;
+                self.history_open = false;
                 self.confirmation = Some(PendingAction::Close);
             }
         }
 
         let workspace = ui.scope_id();
-        self.stage.begin_frame();
+        self.live.tick(&ctx);
+
         egui::Panel::top("ribbon")
             .frame(theme::panel(theme::BAR, 16, 7))
             .show(ui, |ui| self.show_ribbon(ui, workspace));
-        if self.document.is_some()
-            || self.job.is_some()
-            || self.save_job.is_some()
-            || self.status.is_some()
-        {
-            egui::Panel::bottom("status")
-                .exact_size(24.0)
-                .frame(theme::panel(theme::BAR, 14, 3))
-                .show(ui, |ui| self.status(ui));
-        }
+        self.show_status(ui);
         let timeline_enabled = self.job.is_none() && !self.dialog_open(&ctx);
-        if self.ribbon.show_timeline
+        if self.document.is_some()
+            && !self.dialog_open(&ctx)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11))
+        {
+            self.stage.expanded = !self.stage.expanded;
+        }
+        if !self.stage.expanded
+            && self.ribbon.show_timeline
             && let Some(document) = &self.document
         {
             let selection_before = self.timeline_view.selected_ids().to_vec();
@@ -712,7 +739,6 @@ impl eframe::App for ProducerApp {
             }
             if interaction.started_drag {
                 self.preview_command(PlaybackCommand::Pause);
-                self.stage.show_preview();
             }
             if let Some(frame) = interaction.seek {
                 self.preview_command(PlaybackCommand::Seek(frame));
@@ -730,24 +756,7 @@ impl eframe::App for ProducerApp {
                 self.status = Some(Err(io::Error::new(io::ErrorKind::InvalidInput, error)));
             }
         }
-        if self.document.is_some() && self.ribbon.show_media {
-            egui::Panel::left("media")
-                .default_size(300.0)
-                .min_size(250.0)
-                .max_size(340.0)
-                .frame(theme::panel(theme::PANEL, 12, 12))
-                .resizable(true)
-                .show(ui, |ui| self.assets(ui));
-        }
-        if self.document.is_some() && self.ribbon.show_inspector {
-            egui::Panel::right("inspector")
-                .default_size(320.0)
-                .min_size(280.0)
-                .max_size(480.0)
-                .frame(theme::panel(theme::PANEL, 13, 12))
-                .resizable(true)
-                .show(ui, |ui| self.inspector(ui));
-        }
+        self.stage_side_panels(ui);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BACKGROUND).inner_margin(12))
             .show(ui, |ui| self.draw_stage(ui, frame));
@@ -759,7 +768,13 @@ impl eframe::App for ProducerApp {
                 self.settings = None;
             }
         } else if let Some(publications) = &mut self.publications {
-            if publications.show(&ctx, self.document.as_ref()) {
+            let close = publications.show(&ctx, self.document.as_ref());
+            if let Some((revision, boundary)) = publications.deploy.take()
+                && let Some(doc) = &self.document
+            {
+                self.live.deploy(doc, revision, boundary);
+                self.publications = None;
+            } else if close {
                 self.publications = None;
             }
         } else {
@@ -772,6 +787,7 @@ impl eframe::App for ProducerApp {
             self.timeline_view.solo(),
         );
         self.show_history(&ctx);
+        self.protect_draft(&ctx);
         if self.position.state == PlaybackState::Playing {
             ctx.request_repaint_after(std::time::Duration::from_millis(8));
         }

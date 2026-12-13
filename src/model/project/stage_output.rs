@@ -4,10 +4,12 @@ use crate::model::{
     BlackLevel, ColorCorrection, EdgeBlend, OutputRotation, OutputTestPattern, ScreenCalibration,
 };
 
-/// A logical crop in stage pixels. Crops can overlap for projection blending.
+/// A projector raster or a direct crop in canvas pixels. Projectors sample the entire canvas via UVs.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StageOutput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projector: Option<crate::model::Projector>,
     /// Four-corner geometry correction. Missing values keep the direct crop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calibration: Option<ScreenCalibration>,
@@ -19,6 +21,8 @@ pub struct StageOutput {
     pub masks: Vec<crate::model::ProjectionShape>,
     #[serde(default, skip_serializing_if = "EdgeBlend::is_default")]
     pub edge_blend: EdgeBlend,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend_partner: Option<String>,
     #[serde(default, skip_serializing_if = "BlackLevel::is_default")]
     pub black_level: BlackLevel,
     #[serde(default, skip_serializing_if = "ColorCorrection::is_default")]

@@ -10,29 +10,69 @@ use venom::{
 use super::{
     frame_texture::FrameTexture,
     layer_geometry::LayerGeometry,
-    output_warp::OutputWarp,
-    scene_blend::{BlendImage, SceneBlend, draw_output_finish},
+    scene_blend::{BlendImage, draw_output_finish},
     scene_geometry::output_rect,
-    test_pattern::TestPatternTexture,
     theme,
 };
 
-/// Shared media renderer for Preview, Layout, projection-surface editing and
-/// mask previews. Keeping the texture caches here makes every editor view use
-/// the same warp, test-pattern and output-processing evaluation.
+/// Shared renderer for the scene and its editing tools.
 #[derive(Default)]
 pub struct StagePreviewRenderer {
+    projections: crate::projection::Projections,
     preview: Preview,
-    blend: SceneBlend,
-    textures: Vec<FrameTexture>,
-    content_pattern: TestPatternTexture,
-    calibration_pattern: TestPatternTexture,
-    masks: crate::shape_mask::OutputMask,
+    views: std::collections::HashMap<Option<String>, super::output_textures::OutputTextures>,
 }
 
 impl StagePreviewRenderer {
     pub fn reset_media(&mut self) {
         *self = Self::default();
+    }
+
+    pub fn prepare_outputs(
+        &mut self,
+        ctx: &egui::Context,
+        document: &Document,
+        draft: Option<&venom::model::StageOutput>,
+    ) {
+        let project = document.project();
+        if project
+            .stage
+            .outputs
+            .iter()
+            .any(|o| o.projector.as_ref().is_some_and(|p| p.enabled))
+        {
+            let path = document.path().to_owned();
+            let assets: Vec<_> = project
+                .assets
+                .iter()
+                .filter(|a| matches!(a.content.extension(), Some("glb" | "obj")))
+                .cloned()
+                .collect();
+            let mut outputs = std::borrow::Cow::Borrowed(project.stage.outputs.as_slice());
+            if let Some(draft) = draft
+                && let Some(i) = outputs.iter().position(|o| o.id == draft.id)
+            {
+                outputs.to_mut()[i] = draft.clone();
+            }
+            self.projections.update(
+                ctx,
+                &outputs,
+                &project.scene_objects,
+                |id| project.asset(id).map(|a| a.content.clone()),
+                move |id| {
+                    venom::model::MeshModel::load(
+                        &path,
+                        assets
+                            .iter()
+                            .find(|a| a.id == id)
+                            .ok_or_else(|| std::io::Error::other(id.to_owned()))?,
+                    )
+                    .map(std::sync::Arc::new)
+                },
+            );
+        } else {
+            self.projections = Default::default();
+        }
     }
 
     pub fn frames<'a>(
@@ -42,6 +82,10 @@ impl StagePreviewRenderer {
         drafts: &[CueDraft<'a>],
         solo: Option<&str>,
     ) -> Vec<PreviewFrame<'a>> {
+        self.views.retain(|id, _| {
+            id.as_ref()
+                .is_none_or(|id| document.project().stage.outputs.iter().any(|o| o.id == *id))
+        });
         self.preview.frames(document, frame, drafts, solo)
     }
 
@@ -54,20 +98,80 @@ impl StagePreviewRenderer {
         frames: &[PreviewFrame<'_>],
         output: Option<&StageOutput>,
         stage_pixels: [usize; 2],
-        clear: bool,
-        status: bool,
-        draw_masks: bool,
+        mask_draft: bool,
     ) {
-        if clear {
-            painter.rect_filled(canvas, 0, Color32::BLACK);
+        if !frames.is_empty()
+            || output.is_none()
+            || output.is_some_and(|o| o.test_pattern.is_some())
+        {
+            painter.rect_filled(
+                output.map_or(canvas, |o| output_rect(canvas, scale, o)),
+                0,
+                Color32::BLACK,
+            );
         }
-        let warp = output.and_then(|output| {
-            let view = output_rect(canvas, scale, output);
-            OutputWarp::new(output, view)
-        });
-        self.textures
+        let warp = if let Some(o) = output {
+            let Ok(w) = self
+                .projections
+                .warp(o, output_rect(canvas, scale, o), painter, true)
+            else {
+                return;
+            };
+            w
+        } else {
+            None
+        };
+        self.render(
+            painter,
+            canvas,
+            scale,
+            frames,
+            output,
+            stage_pixels,
+            mask_draft,
+            warp,
+        );
+    }
+
+    pub fn draw_scene(
+        &mut self,
+        painter: &egui::Painter,
+        rect: Rect,
+        frames: &[PreviewFrame<'_>],
+        pixels: [usize; 2],
+        map: eframe::egui_wgpu::wgpu::TextureView,
+    ) {
+        let scale = rect.width() / pixels[0] as f32;
+        let canvas = Rect::from_min_size(rect.min, vec2(rect.width(), scale * pixels[1] as f32));
+        self.render(
+            painter,
+            canvas,
+            scale,
+            frames,
+            None,
+            pixels,
+            false,
+            Some(crate::output_warp::OutputWarp::projected(rect, map)),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render(
+        &mut self,
+        painter: &egui::Painter,
+        canvas: Rect,
+        scale: f32,
+        frames: &[PreviewFrame<'_>],
+        output: Option<&StageOutput>,
+        stage_pixels: [usize; 2],
+        mask_draft: bool,
+        warp: Option<crate::output_warp::OutputWarp>,
+    ) {
+        let view_cache = self.views.entry(output.map(|o| o.id.clone())).or_default();
+        view_cache
+            .textures
             .resize_with(frames.len(), FrameTexture::default);
-        self.blend.trim(frames.len());
+        view_cache.blend.trim(frames.len());
         let mut notification = None;
         for frame in frames {
             match &frame.content {
@@ -98,7 +202,7 @@ impl StagePreviewRenderer {
             if frame.blend_outgoing
                 && let Some((_, incoming)) = active.next()
             {
-                self.blend.draw(
+                view_cache.blend.draw(
                     painter,
                     [
                         geometry,
@@ -113,14 +217,14 @@ impl StagePreviewRenderer {
                 );
                 continue;
             }
-            if let Some(shape) = frame.surface {
-                self.blend.draw(
+            if frame.surface.is_some() || warp.as_ref().is_some_and(|w| w.projection.is_some()) {
+                view_cache.blend.draw(
                     painter,
                     [geometry; 2],
                     index,
                     [blend_image(&frame.content), BlendImage::Transparent],
                     [frame.gain, 0.0],
-                    ([Some(shape), None], canvas, stage_pixels),
+                    ([frame.surface, None], canvas, stage_pixels),
                     warp.as_ref(),
                     color,
                 );
@@ -129,7 +233,7 @@ impl StagePreviewRenderer {
             let painter = painter.with_clip_rect(geometry.bounds());
             let gain = frame.gain * geometry.opacity;
             match &frame.content {
-                PreviewContent::Pattern => self.content_pattern.draw(
+                PreviewContent::Pattern => view_cache.content_pattern.draw(
                     &painter,
                     geometry.area,
                     OutputTestPattern::ColorBars,
@@ -138,7 +242,7 @@ impl StagePreviewRenderer {
                     gain,
                     color,
                 ),
-                PreviewContent::Media(media) => self.textures[index].draw_fitted_warped(
+                PreviewContent::Media(media) => view_cache.textures[index].draw_fitted_warped(
                     &painter,
                     geometry.area,
                     media,
@@ -154,7 +258,7 @@ impl StagePreviewRenderer {
             let pixels = output_pixels(Some(output), stage_pixels);
             let view = output_rect(canvas, scale, output);
             if let Some(pattern) = output.test_pattern {
-                self.calibration_pattern.draw(
+                view_cache.calibration_pattern.draw(
                     painter,
                     view,
                     pattern,
@@ -164,12 +268,20 @@ impl StagePreviewRenderer {
                     color,
                 );
             }
-            if draw_masks {
-                self.masks.draw(painter, view, &output.masks, pixels);
+            if mask_draft {
+                view_cache.masks.draw_at(
+                    painter,
+                    view,
+                    &output.masks,
+                    pixels,
+                    crate::shape_mask::resolution(pixels, 512),
+                );
+            } else {
+                view_cache.masks.draw(painter, view, &output.masks, pixels);
             }
             draw_output_finish(painter, view, output);
         }
-        if status {
+        if output.is_none_or(|o| o.test_pattern.is_none()) {
             let view = painter.clip_rect();
             if frames.is_empty() {
                 painter.text(

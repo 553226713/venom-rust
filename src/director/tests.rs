@@ -25,6 +25,8 @@ fn report(node: &str, session: u64, revision: u64) -> Request {
         asset_error: None,
         manifest_digest: None,
         assets: Vec::new(),
+        outputs: Default::default(),
+        peaks: None,
         output_error: None,
     })
 }
@@ -70,6 +72,7 @@ fn play_requires_every_manifest_asset_to_be_ready() {
     };
     node.manifest_digest = Some(manifest.digest.clone());
     node.assets = vec![NodeAssetStatus {
+        transfer: None,
         content_id: content_id.clone(),
         state: NodeAssetState::Waiting,
         error: None,
@@ -88,6 +91,7 @@ fn play_requires_every_manifest_asset_to_be_ready() {
     };
     node.manifest_digest = Some(manifest.digest.clone());
     node.assets = vec![NodeAssetStatus {
+        transfer: None,
         content_id,
         state: NodeAssetState::Ready,
         error: None,
@@ -237,6 +241,7 @@ fn sends_programme_until_runner_acknowledges_the_revision() {
 
     let mut show = Show::test_pattern();
     show.timeline.program = Some(Arc::new(Program {
+        scene_objects: vec![],
         project_id: String::new(),
         stage: Stage::default(),
         timeline_settings: Default::default(),
@@ -275,4 +280,61 @@ fn sends_programme_until_runner_acknowledges_the_revision() {
         director.handle(command(1, PlaybackCommand::Play), now),
         Response::Scheduled { .. }
     ));
+}
+
+#[test]
+fn local_session_requires_the_session_key() {
+    use crate::protocol::{exchange, exchange_with_key};
+    let director =
+        super::LocalDirector::start(Show::test_pattern(), "a", "session-key".into()).unwrap();
+    let address = director.address();
+    assert!(exchange(address, &Request::Status).is_err());
+    assert!(matches!(
+        exchange_with_key(address, &Request::Status, Some("old-key")),
+        Ok(Response::Rejected(_))
+    ));
+    assert!(matches!(
+        exchange_with_key(address, &Request::Status, Some("session-key")),
+        Ok(Response::Status { .. })
+    ));
+}
+
+#[test]
+fn output_failure_on_second_node_blocks_play_but_allows_stop() {
+    let mut director = setup();
+    director.handle(report("a", 7, 1), Duration::ZERO);
+    let Request::Poll(mut second) = report("b", 7, 1) else {
+        unreachable!()
+    };
+    second.output_error = Some("device disconnected".into());
+    director.handle(Request::Poll(second), Duration::ZERO);
+    assert!(matches!(
+        director.handle(command(1, PlaybackCommand::Play), Duration::ZERO),
+        Response::Rejected(_)
+    ));
+    assert!(matches!(
+        director.handle(command(1, PlaybackCommand::Stop), Duration::ZERO),
+        Response::Scheduled { .. }
+    ));
+}
+
+#[test]
+fn optional_runner_can_join_after_play() {
+    let mut director = setup();
+    director.optional.insert("b".to_owned());
+    director.handle(report("a", 7, 1), Duration::ZERO);
+    assert!(matches!(
+        director.handle(command(1, PlaybackCommand::Play), Duration::ZERO),
+        Response::Scheduled { .. }
+    ));
+    let Response::Snapshot(snapshot) =
+        director.handle(report("b", 7, 1), Duration::from_millis(800))
+    else {
+        panic!()
+    };
+    assert_eq!(snapshot.current.sequence, 1);
+    assert_eq!(
+        snapshot.playback_at(Duration::from_millis(800)).1.state,
+        PlaybackState::Playing
+    );
 }

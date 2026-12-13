@@ -12,5 +12,7 @@ pub struct NodeAssetStatus {
     pub content_id: String,
     pub state: NodeAssetState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<(u64, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

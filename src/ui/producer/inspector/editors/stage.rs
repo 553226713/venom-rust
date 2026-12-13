@@ -93,22 +93,22 @@ impl PropertyEditor for StageEditor {
                 )
                 .clicked()
             {
-                actions.push(InspectorAction::Edit(InspectorEdit::Screen(
+                actions.push(InspectorAction::Edit(InspectorEdit::Screen(Box::new(
                     ScreenEdit::ResizeStage {
                         width: NonZeroU32::new(self.width).unwrap(),
                         height: NonZeroU32::new(self.height).unwrap(),
                     },
-                )));
+                ))));
             }
         }
         section::gap(ui);
         ui.horizontal(|ui| {
-            ui.label(theme::muted(tr("Screens")));
+            ui.label(theme::muted(tr("Projectors")));
             ui.label(theme::mono(project.stage.outputs.len().to_string()));
         });
         ui.horizontal(|ui| {
-            ui.label(theme::muted(tr("Projection surfaces")));
-            ui.label(theme::mono(project.stage.surfaces.len().to_string()));
+            ui.label(theme::muted(tr("Scene objects")));
+            ui.label(theme::mono(project.scene_objects.len().to_string()));
         });
     }
 }

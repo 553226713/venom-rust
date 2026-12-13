@@ -56,6 +56,8 @@ impl Document {
             asset_folders: Vec::new(),
             layers: Vec::new(),
             stage: Stage::default(),
+            scene_objects: vec![],
+            calibration_presets: vec![],
             timeline_settings: Default::default(),
         };
         project_file::create(&path, &project)?;

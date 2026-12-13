@@ -8,6 +8,7 @@ use venom::model::{
 /// Runner output. `view` is the output rectangle on screen before warping.
 #[derive(Clone)]
 pub struct OutputWarp {
+    pub projection: Option<eframe::egui_wgpu::wgpu::TextureView>,
     calibration: Option<ScreenCalibration>,
     rotation: OutputRotation,
     view: Rect,
@@ -30,12 +31,21 @@ impl OutputWarp {
             return None;
         }
         Some(Self {
+            projection: None,
             calibration,
             rotation,
             view,
         })
     }
 
+    pub fn projected(view: Rect, map: eframe::egui_wgpu::wgpu::TextureView) -> Self {
+        Self {
+            view,
+            projection: Some(map),
+            calibration: None,
+            rotation: OutputRotation::None,
+        }
+    }
     pub fn map_source(&self, source: Pos2) -> Option<Pos2> {
         let normalized = CalibrationPoint::new(
             (source.x - self.view.left()) / self.view.width(),
@@ -62,6 +72,7 @@ impl OutputWarp {
     }
 
     /// Maps a projector output position back to source content.
+    #[cfg(test)]
     pub fn source(&self, destination: CalibrationPoint) -> Option<CalibrationPoint> {
         let source = match &self.calibration {
             Some(calibration) => calibration.source_at(destination)?,
@@ -88,6 +99,48 @@ impl OutputWarp {
             .is_some_and(|calibration| calibration.mode == ScreenWarpMode::Mesh)
     }
 
+    /// Include every source knot even when several fall inside one uniform
+    /// sample interval. Both the texture preview and the inverse map use this grid.
+    pub fn sample_grid(&self, image: Rect, steps: usize) -> [Vec<f32>; 2] {
+        let mut axes: [Vec<f32>; 2] =
+            std::array::from_fn(|_| (0..=steps).map(|i| i as f32 / steps as f32).collect());
+        if self.is_mesh()
+            && let Some(mesh) = self.calibration().and_then(|cal| cal.mesh.as_ref())
+        {
+            for (axis, count) in [mesh.cols, mesh.rows].into_iter().enumerate() {
+                let cells = usize::from(count) - 1;
+                let n = cells * steps.div_ceil(cells);
+                let target = (axis
+                    + usize::from(matches!(
+                        self.rotation,
+                        OutputRotation::Clockwise90 | OutputRotation::Clockwise270
+                    )))
+                    % 2;
+                let values = &mut axes[target];
+                values.clear();
+                for edge in [0.0, 1.0] {
+                    let pixel = image.min[target] + image.size()[target] * edge;
+                    if (self.view.min[target]..=self.view.max[target]).contains(&pixel) {
+                        values.push(edge);
+                    }
+                }
+                for i in 0..=n {
+                    let t = mesh.sample_axis(axis, i as f32 / n as f32);
+                    let source = self.rotation.output_to_source(CalibrationPoint::new(t, t));
+                    let pixel = self.view.min[target]
+                        + [source.x, source.y][target] * self.view.size()[target];
+                    let uv = (pixel - image.min[target]) / image.size()[target];
+                    if (0.0..=1.0).contains(&uv) {
+                        values.push(uv);
+                    }
+                }
+                values.sort_by(f32::total_cmp);
+                values.dedup();
+            }
+        }
+        axes
+    }
+
     pub fn subdivision_hint(&self) -> usize {
         match (
             self.calibration
@@ -99,7 +152,7 @@ impl OutputWarp {
         ) {
             (Some(ScreenWarpMode::Mesh), Some(mesh)) => {
                 let base = (usize::from(mesh.rows - 1).max(usize::from(mesh.cols - 1)) * 8).max(16);
-                if mesh.interpolation == MeshInterpolation::Cubic {
+                if mesh.interpolation != MeshInterpolation::Bilinear {
                     base * 2
                 } else {
                     base
@@ -119,6 +172,7 @@ mod tests {
 
     fn output() -> StageOutput {
         StageOutput {
+            projector: None,
             calibration: Some(ScreenCalibration::from_corners([
                 (0.0, 0.0),
                 (1.0, 0.0),
@@ -128,6 +182,7 @@ mod tests {
             test_pattern: None,
             masks: Vec::new(),
             edge_blend: Default::default(),
+            blend_partner: None,
             black_level: Default::default(),
             color: Default::default(),
             rotation: Default::default(),
@@ -151,6 +206,38 @@ mod tests {
         let bottom_left = warp.map_source(view.left_bottom()).unwrap();
         assert!((bottom_right.x - (view.left() + view.width() * 0.8)).abs() < 0.001);
         assert!((bottom_left.x - (view.left() + view.width() * 0.2)).abs() < 0.001);
+    }
+
+    #[test]
+    fn rotated_grid_keeps_narrow_cells_in_preview_and_runner() {
+        let mut screen = output();
+        let mut mesh =
+            venom::model::MeshWarp::identity(3, 4).with_interpolation(MeshInterpolation::Bezier);
+        mesh.set_source_line(0, 1, 0.010);
+        mesh.set_source_line(0, 2, 0.012);
+        screen.calibration = Some(ScreenCalibration::from_mesh(mesh));
+        screen.rotation = OutputRotation::Clockwise90;
+        let view = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 200.0));
+        let warp = OutputWarp::new(&screen, view).unwrap();
+        let [_, ys] = warp.sample_grid(view, 8);
+        for knot in [0.99, 0.988] {
+            assert!(ys.iter().any(|v| (v - knot).abs() < 1e-6));
+        }
+        let Some(g) = crate::gpu_scene::tests::gpu() else {
+            return;
+        };
+        let mut encoder = g.device.create_command_encoder(&Default::default());
+        let map = crate::warp_map::WarpMap::new(&g.device).generate(
+            &g.device,
+            &mut encoder,
+            &warp,
+            [9, 9],
+        );
+        g.queue.submit([encoder.finish()]);
+        let center = crate::gpu_scene::tests::sample(&g, map.texture(), 4, 4);
+        assert_eq!(&center[..2], &0x3800u16.to_le_bytes());
+        let y = u16::from_le_bytes([center[2], center[3]]);
+        assert!((0x3be7..=0x3bec).contains(&y));
     }
 
     #[test]
