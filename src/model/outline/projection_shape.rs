@@ -11,6 +11,8 @@ pub struct ProjectionShape {
     pub locked: bool,
     #[serde(default)]
     pub keep_inside: bool,
+    #[serde(default = "crate::model::default_true")]
+    pub visible: bool,
 }
 
 impl ProjectionShape {

@@ -169,6 +169,18 @@ fn fallback(project: &Project, target: SelectionTarget) -> Option<SelectionTarge
         SelectionTarget::SceneObject(_)
         | SelectionTarget::Output(_)
         | SelectionTarget::Surface(_) => Some(SelectionTarget::Stage),
+        SelectionTarget::Mask { output, .. } => {
+            if project
+                .stage
+                .outputs
+                .iter()
+                .any(|screen| screen.id == output)
+            {
+                Some(SelectionTarget::Output(output))
+            } else {
+                Some(SelectionTarget::Stage)
+            }
+        }
         SelectionTarget::Project | SelectionTarget::Stage => Some(target),
         _ => None,
     }
@@ -180,6 +192,12 @@ fn exists(project: &Project, target: &SelectionTarget) -> bool {
         SelectionTarget::Output(id) => project.stage.outputs.iter().any(|output| &output.id == id),
         SelectionTarget::SceneObject(id) => project.scene_objects.iter().any(|o| &o.id == id),
         SelectionTarget::Surface(id) => project.stage.surfaces.iter().any(|shape| &shape.id == id),
+        SelectionTarget::Mask { output, id } => project
+            .stage
+            .outputs
+            .iter()
+            .find(|screen| &screen.id == output)
+            .is_some_and(|screen| screen.masks.iter().any(|mask| &mask.id == id)),
         SelectionTarget::Track(id) => project.layers.iter().any(|track| &track.id == id),
         SelectionTarget::Cue(id) => project.cue(id).is_some(),
         SelectionTarget::Asset(id) => project.asset(id).is_some(),

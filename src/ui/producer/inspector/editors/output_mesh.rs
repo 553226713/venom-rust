@@ -7,7 +7,11 @@ use venom::{
     },
 };
 
-use crate::{inspector::field, theme};
+use crate::{
+    calibration_handle::CalibrationHandle,
+    inspector::{InspectorAction, field},
+    theme,
+};
 
 #[derive(Default)]
 pub struct MeshGridEditor {
@@ -34,7 +38,8 @@ impl MeshGridEditor {
         calibration: &mut ScreenCalibration,
         can_edit: bool,
         output_id: &str,
-        selected: Option<crate::calibration_handle::CalibrationHandle>,
+        selected: Option<CalibrationHandle>,
+        actions: &mut Vec<InspectorAction>,
     ) -> bool {
         if calibration.mode != ScreenWarpMode::Mesh {
             return false;
@@ -186,14 +191,46 @@ impl MeshGridEditor {
         ui.label(theme::muted(tr(
             "Linear keeps each cell flat. Smooth uses a cubic lattice for continuous curves between control points.",
         )));
-        if let Some(crate::calibration_handle::CalibrationHandle::Mesh { row, col }) = selected
+        ui.horizontal(|ui| {
+            ui.label(theme::muted(tr("Point")));
+            if ui
+                .small_button("◀")
+                .on_hover_text(tr("Previous point"))
+                .clicked()
+                && let Some(handle) = CalibrationHandle::cycle(selected, calibration, true)
+            {
+                actions.push(InspectorAction::SelectPoint {
+                    output: output_id.to_owned(),
+                    handle,
+                });
+            }
+            match selected {
+                Some(CalibrationHandle::Mesh { row, col }) => {
+                    ui.label(message(
+                        "Point · row {row}, column {col}",
+                        &[("row", &(row + 1)), ("col", &(col + 1))],
+                    ));
+                }
+                _ => {
+                    ui.label(theme::muted(tr("None")));
+                }
+            }
+            if ui
+                .small_button("▶")
+                .on_hover_text(tr("Next point"))
+                .clicked()
+                && let Some(handle) = CalibrationHandle::cycle(selected, calibration, false)
+            {
+                actions.push(InspectorAction::SelectPoint {
+                    output: output_id.to_owned(),
+                    handle,
+                });
+            }
+        });
+        if let Some(CalibrationHandle::Mesh { row, col }) = selected
             && let Some(mesh) = calibration.mesh.as_mut()
             && let Some(mut point) = mesh.point(row, col)
         {
-            ui.label(message(
-                "Point · row {row}, column {col}",
-                &[("row", &(row + 1)), ("col", &(col + 1))],
-            ));
             ui.add_enabled_ui(can_edit, |ui| {
                 let old = point;
                 field::pair_f32(ui, "X", &mut point.x, "Y", &mut point.y);

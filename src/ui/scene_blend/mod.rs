@@ -1,10 +1,12 @@
 mod blend_callback;
 mod blend_image;
-mod frame_pool;
 mod blend_pipeline;
 mod blend_slot;
+mod frame_pool;
 mod output_finish;
 mod shape_texture;
+#[allow(dead_code)]
+pub(crate) mod stage_projection;
 
 use std::sync::{Arc, Mutex};
 

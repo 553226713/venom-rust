@@ -22,8 +22,8 @@ use crate::{
 };
 
 use editors::{
-    AssetEditor, CueEditor, MarkerEditor, MultiEditor, OutputEditor, ProjectEditor, SectionEditor,
-    StageEditor, SurfaceEditor, TrackEditor,
+    AssetEditor, CueEditor, MarkerEditor, MaskEditor, MultiEditor, OutputEditor, ProjectEditor,
+    SectionEditor, StageEditor, SurfaceEditor, TrackEditor,
 };
 
 pub struct InspectorPanel {
@@ -39,6 +39,7 @@ impl Default for InspectorPanel {
                 Box::new(CueEditor::default()),
                 Box::new(OutputEditor::default()),
                 Box::new(editors::SceneObjectEditor),
+                Box::new(MaskEditor::default()),
                 Box::new(SurfaceEditor::default()),
                 Box::new(TrackEditor::default()),
                 Box::new(AssetEditor::default()),

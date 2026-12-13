@@ -10,7 +10,10 @@ use venom::{
 use super::{
     frame_texture::FrameTexture,
     layer_geometry::LayerGeometry,
-    scene_blend::{BlendImage, draw_output_finish},
+    scene_blend::{
+        BlendImage, draw_output_finish,
+        stage_projection::{ProjectorTexture, StageProjectionRenderer},
+    },
     scene_geometry::output_rect,
     theme,
 };
@@ -19,6 +22,7 @@ use super::{
 #[derive(Default)]
 pub struct StagePreviewRenderer {
     projections: crate::projection::Projections,
+    projection: StageProjectionRenderer,
     preview: Preview,
     views: std::collections::HashMap<Option<String>, super::output_textures::OutputTextures>,
 }
@@ -133,6 +137,7 @@ impl StagePreviewRenderer {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_scene(
         &mut self,
         painter: &egui::Painter,
@@ -140,7 +145,51 @@ impl StagePreviewRenderer {
         frames: &[PreviewFrame<'_>],
         pixels: [usize; 2],
         map: eframe::egui_wgpu::wgpu::TextureView,
+        world: eframe::egui_wgpu::wgpu::TextureView,
+        outputs: &[StageOutput],
     ) {
+        if self.projections.building() {
+            painter
+                .ctx()
+                .request_repaint_after(Duration::from_millis(50));
+        }
+        if frames.iter().any(|frame| {
+            matches!(
+                &frame.content,
+                PreviewContent::Loading | PreviewContent::Unavailable(_)
+            )
+        }) {
+            painter
+                .ctx()
+                .request_repaint_after(Duration::from_millis(20));
+        }
+        let ready: Vec<_> = outputs
+            .iter()
+            .filter(|output| output.visible && output.projector.as_ref().is_some_and(|p| p.enabled))
+            .filter_map(|output| {
+                let (warp, weight) = self.projections.views(&output.id);
+                let weight = weight?;
+                Some((output.clone(), ProjectorTexture { warp, weight }))
+            })
+            .collect();
+        if !ready.is_empty()
+            && self
+                .projection
+                .draw(painter, rect, frames, &ready, world, pixels)
+        {
+            return;
+        }
+        if outputs
+            .iter()
+            .any(|output| output.visible && output.projector.as_ref().is_some_and(|p| p.enabled))
+        {
+            painter
+                .ctx()
+                .request_repaint_after(Duration::from_millis(50));
+            // Never fall back to the raw stage image while a projector is
+            // enabled: the scene must only show the composer's final output.
+            return;
+        }
         let scale = rect.width() / pixels[0] as f32;
         let canvas = Rect::from_min_size(rect.min, vec2(rect.width(), scale * pixels[1] as f32));
         self.render(

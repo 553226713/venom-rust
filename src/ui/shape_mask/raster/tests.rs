@@ -19,6 +19,7 @@ fn rasterizes_holes_antialiases_boundaries_and_feathers_edges() {
         feather: 0,
         locked: false,
         keep_inside: false,
+        visible: true,
     };
     let size = [40, 40];
     let get = |raster: &[u8], x, y: usize| raster[y * 40 + x];

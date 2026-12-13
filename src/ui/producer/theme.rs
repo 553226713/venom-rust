@@ -17,6 +17,10 @@ pub const WARNING: Color32 = Color32::from_rgb(242, 189, 116);
 pub const ERROR: Color32 = Color32::from_rgb(255, 151, 151);
 pub const GOOD: Color32 = Color32::from_rgb(131, 215, 175);
 
+/// Inner margin of the stage central panel. Shared so overlays pinned to the
+/// top of the stage can reach the panel edge instead of leaving a gap.
+pub const STAGE_MARGIN: i8 = 12;
+
 pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("inter-semibold".into()))
 }

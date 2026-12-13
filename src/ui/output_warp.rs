@@ -188,6 +188,7 @@ mod tests {
             rotation: Default::default(),
             id: "left".into(),
             name: None,
+            visible: true,
             x: 0,
             y: 0,
             width: NonZeroU32::new(1000).unwrap(),

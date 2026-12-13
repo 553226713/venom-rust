@@ -64,6 +64,7 @@ impl ScreenEdit {
             rotation: Default::default(),
             id: uuid::Uuid::new_v4().to_string(),
             name: Some(name),
+            visible: true,
             x: 0,
             y: 0,
             width: raster.width,
@@ -220,6 +221,7 @@ impl ScreenEdit {
             Self::ResizeStage { width, height } => {
                 let proposed = Stage {
                     surfaces: Vec::new(),
+                    legacy_cameras: Vec::new(),
                     width,
                     height,
                     outputs: Vec::new(),

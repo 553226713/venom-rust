@@ -27,6 +27,17 @@ impl ShapeEditor {
             return self.pen_input(response, coords, shapes);
         }
 
+        // Keep the preview from the last drag frame until the document has
+        // applied the saved shape. Clearing it on mouse release renders the
+        // old shape for one frame, which looks like the mask snapping back
+        // before it jumps to the new position.
+        if self.drag.is_none()
+            && let Some(draft) = &self.draft
+            && shapes.iter().any(|shape| shape == draft)
+        {
+            self.draft = None;
+        }
+
         let point = crate::scene3d::drag_position(response);
         let modifiers = input.input(|i| i.modifiers);
         if response.drag_started_by(PointerButton::Primary)
@@ -89,8 +100,12 @@ impl ShapeEditor {
             }
             if response.drag_stopped_by(PointerButton::Primary) {
                 self.drag = None;
-                if let Some(shape) = self.draft.take() {
-                    return self.save(shape);
+                if let Some(shape) = self.draft.clone() {
+                    let edit = self.save(shape);
+                    if edit.is_none() {
+                        self.draft = None;
+                    }
+                    return edit;
                 }
             }
             return None;
@@ -295,6 +310,16 @@ impl ShapeEditor {
         coords: &Coordinates,
         shapes: &[ProjectionShape],
     ) -> Option<ShapeEdit> {
+        // Right-click finishes the contour. A contour is always closed, so
+        // once it has enough nodes the pending stroke is committed as-is;
+        // shorter strokes cannot form a shape and are discarded.
+        if response.secondary_clicked() {
+            if self.pen.as_ref().is_some_and(|pen| pen.len() >= 3) {
+                return self.finish_pen(shapes);
+            }
+            self.suspend();
+            return None;
+        }
         let point = crate::scene3d::drag_position(response)?;
         let pen = self.pen.as_mut()?;
         if response.drag_started_by(PointerButton::Primary) {
@@ -363,4 +388,105 @@ pub fn hit_shape<'a>(
         .iter()
         .rev()
         .find(|shape| coords.hit(&shape.outline, point))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{self, Event, Modifiers, PointerButton, Rect, pos2, vec2};
+
+    fn button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn drag_preview_holds_the_release_position_for_the_commit_frame() {
+        let ctx = egui::Context::default();
+        let mut editor = ShapeEditor::default();
+        let shape = ProjectionShape {
+            id: "mask".into(),
+            name: "Mask".into(),
+            outline: Outline {
+                contours: vec![vec![
+                    BezierNode::corner([0, 0]),
+                    BezierNode::corner([10_000, 0]),
+                    BezierNode::corner([5_000, 10_000]),
+                ]],
+            },
+            feather: 0,
+            locked: false,
+            keep_inside: false,
+            visible: true,
+        };
+        editor.select_shape(shape.id.clone());
+        let mut shapes = vec![shape];
+        let run = |events: Vec<Event>, editor: &mut ShapeEditor, shapes: &[ProjectionShape]| {
+            let mut draft_x = None;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 300.0))),
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(200.0, 200.0), egui::Sense::click_and_drag());
+                let coords = Coordinates::output(rect);
+                editor.interact(&response, &coords, shapes, [1920, 1080]);
+                draft_x = editor
+                    .draft()
+                    .map(|draft| draft.outline.contours[0][0].position[0]);
+            });
+            output.textures_delta.clear();
+            draft_x
+        };
+
+        run(Vec::new(), &mut editor, &shapes);
+        run(
+            vec![
+                Event::PointerMoved(pos2(100.0, 100.0)),
+                button(pos2(100.0, 100.0), true),
+            ],
+            &mut editor,
+            &shapes,
+        );
+        assert_eq!(
+            run(
+                vec![Event::PointerMoved(pos2(120.0, 100.0))],
+                &mut editor,
+                &shapes
+            ),
+            Some(1_000)
+        );
+        assert_eq!(
+            run(
+                vec![Event::PointerMoved(pos2(140.0, 100.0))],
+                &mut editor,
+                &shapes
+            ),
+            Some(2_000)
+        );
+        assert_eq!(
+            run(
+                vec![button(pos2(140.0, 100.0), false)],
+                &mut editor,
+                &shapes
+            ),
+            Some(2_000)
+        );
+
+        shapes = vec![
+            editor
+                .draft()
+                .expect("draft holds the released shape")
+                .clone(),
+        ];
+        run(Vec::new(), &mut editor, &shapes);
+        assert!(editor.draft().is_none());
+    }
 }

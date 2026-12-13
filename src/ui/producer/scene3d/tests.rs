@@ -106,7 +106,7 @@ fn stage_tools_share_one_viewport_and_geometry_is_undoable() {
     let mut doc = Document::create(&root.join("tools.venom.json")).unwrap();
     doc.execute(SceneEdit::Add(SceneObject::new(
         Primitive::TEMPLATES[1].clone(),
-        "Stage".into(),
+        "Hero".into(),
     )))
     .unwrap();
     let output = ScreenEdit::new_projector(&doc.project().stage);
@@ -125,18 +125,37 @@ fn stage_tools_share_one_viewport_and_geometry_is_undoable() {
     let mut renderer = StagePreviewRenderer::default();
     let routing = Default::default();
     let mut camera = None;
+    // egui Area needs one invisible sizing pass before its content is
+    // painted; warm it up so the labels below are found on the first click.
+    let mut warmup = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1280., 720.))),
+            ..Default::default()
+        },
+        |ui| {
+            view.draw(
+                ui,
+                &doc,
+                None,
+                Some(&id),
+                None,
+                false,
+                true,
+                (&mut renderer, vec![]),
+                &routing,
+                None,
+                false,
+            );
+        },
+    );
+    warmup.textures_delta.clear();
     for label in [
         "Calibrate",
         "Finish calibration",
         "Geometry adjustment",
-        "Mesh",
         "Done",
-        "Output masks",
-        "Done",
-        "Stage",
+        "Hero",
         "demo.png",
-        "Projection surfaces",
-        "Done",
     ] {
         let mut action_for_label = None;
         let mut pos = None;
@@ -162,6 +181,8 @@ fn stage_tools_share_one_viewport_and_geometry_is_undoable() {
                     &doc,
                     None,
                     Some(&id),
+                    None,
+                    false,
                     true,
                     (
                         &mut renderer,
@@ -182,6 +203,7 @@ fn stage_tools_share_one_viewport_and_geometry_is_undoable() {
                     ),
                     &routing,
                     None,
+                    false,
                 );
             });
             if let Some(StageAction::Screen(edit)) = action {
@@ -191,9 +213,7 @@ fn stage_tools_share_one_viewport_and_geometry_is_undoable() {
             }
             if step == 0 {
                 pos = out.shapes.iter().find_map(|s| match &s.shape {
-                    egui::Shape::Text(t)
-                        if t.galley.text() == if label == "Stage" { label } else { tr(label) } =>
-                    {
+                    egui::Shape::Text(t) if t.galley.text() == tr(label) => {
                         Some(t.visual_bounding_rect().center())
                     }
                     _ => None,
@@ -210,20 +230,37 @@ fn stage_tools_share_one_viewport_and_geometry_is_undoable() {
         match label {
             "Calibrate" => assert!(view.survey.is_some()),
             "Finish calibration" => assert!(view.survey.is_none()),
-            "Output masks" => assert!(matches!(view.tool, Tool::Masks(_))),
             "demo.png" => assert!(
                 view.tool == Tool::Placement
                     && matches!(action_for_label, Some(StageAction::Select(Some(_))))
             ),
-            "Stage" => assert!(matches!(
+            "Hero" => assert!(matches!(
                 action_for_label,
                 Some(StageAction::SelectScene(Some(_)))
             )),
-            "Projection surfaces" => assert!(view.tool == Tool::Surfaces),
             "Done" => assert!(view.tool == Tool::Select),
             _ => {}
         }
     }
+    let calibration = doc
+        .project()
+        .stage
+        .outputs
+        .iter()
+        .find(|output| output.id == id)
+        .unwrap()
+        .calibration
+        .clone()
+        .unwrap();
+    doc.edit_screen(ScreenEdit::Calibrate {
+        id: id.clone(),
+        calibration: Some(calibration.with_mode(venom::model::ScreenWarpMode::Mesh)),
+    })
+    .unwrap();
+    view.open_surfaces();
+    assert!(view.tool == Tool::Surfaces);
+    view.finish_tool();
+    assert!(view.tool == Tool::Select);
     let mode = |doc: &Document| {
         doc.project()
             .stage
@@ -241,4 +278,19 @@ fn stage_tools_share_one_viewport_and_geometry_is_undoable() {
     doc.undo().unwrap();
     assert_eq!(mode(&doc), None);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn inspector_point_selection_opens_geometry_and_keeps_the_handle() {
+    use crate::calibration_handle::CalibrationHandle;
+
+    let mut view = SceneView::default();
+    assert!(!view.wants_inspector());
+    view.select_point("output", CalibrationHandle::Corner(2));
+    assert!(view.wants_inspector());
+    assert_eq!(
+        view.selected_point("output"),
+        Some(CalibrationHandle::Corner(2))
+    );
+    assert_eq!(view.selected_point("other"), None);
 }

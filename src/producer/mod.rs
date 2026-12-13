@@ -21,6 +21,9 @@ mod timeline_annotation;
 mod timeline_edit;
 mod track_command;
 mod track_edit;
+mod visibility_edit;
+
+pub use visibility_edit::{VisibilityEdit, VisibilityTarget};
 
 pub use document::Document;
 pub use edit::{EditCommand, EditContext};

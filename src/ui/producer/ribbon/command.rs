@@ -35,7 +35,6 @@ pub enum RibbonCommand {
     InspectorPanel,
     TimelinePanel,
     ResetLayout,
-    StageScene,
 }
 
 impl RibbonCommand {
@@ -73,7 +72,6 @@ impl RibbonCommand {
             Self::InspectorPanel => tr("Inspector"),
             Self::TimelinePanel => tr("Timeline"),
             Self::ResetLayout => tr("Reset layout"),
-            Self::StageScene => tr("Show stage"),
         }
     }
 
@@ -110,7 +108,6 @@ impl RibbonCommand {
             Self::MediaPanel => tr("Show or hide the media library Dock"),
             Self::InspectorPanel => tr("Show or hide the inspector Dock"),
             Self::TimelinePanel => tr("Show or hide the timeline Dock"),
-            Self::StageScene => tr("Show stage"),
             Self::ResetLayout => tr("Show all Docks and restore their default sizes"),
         }
     }
@@ -129,18 +126,6 @@ impl RibbonCommand {
         };
 
         match self {
-            Self::StageScene => {
-                path(&[
-                    (3., 16.),
-                    (3., 9.),
-                    (5., 5.),
-                    (9., 2.),
-                    (13., 5.),
-                    (15., 9.),
-                    (15., 16.),
-                    (3., 16.),
-                ]);
-            }
             Self::Home => {
                 path(&[(1.0, 9.0), (9.0, 2.0), (17.0, 9.0)]);
                 path(&[(4.0, 8.0), (4.0, 16.0), (14.0, 16.0), (14.0, 8.0)]);

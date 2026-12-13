@@ -20,6 +20,13 @@ pub struct Geometry {
 }
 
 impl Geometry {
+    pub fn select(&mut self, screen: &str, handle: Option<CalibrationHandle>) {
+        self.selected_screen = Some(screen.to_owned());
+        self.selected_handle = handle;
+        self.corner_drag = None;
+        self.error = None;
+    }
+
     pub fn selected_point(&self, id: &str) -> Option<CalibrationHandle> {
         self.selected_handle
             .filter(|_| self.selected_screen.as_deref() == Some(id))

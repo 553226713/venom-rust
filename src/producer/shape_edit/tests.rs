@@ -20,6 +20,7 @@ fn rectangle(id: &str) -> ProjectionShape {
         feather: 0,
         locked: false,
         keep_inside: false,
+        visible: true,
     }
 }
 

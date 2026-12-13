@@ -2,11 +2,15 @@ use super::*;
 pub struct Surface {
     pub size: [u32; 2],
     pub uv: TextureView,
+    /// World-space position of the frontmost fragment. The projected output
+    /// compositor reprojects this point through each projector lens.
+    pub world: TextureView,
     pub hits: Texture,
     pub color: TextureView,
     depth: TextureView,
     camera: Buffer,
     group: BindGroup,
+    world_group: BindGroup,
 }
 impl Surface {
     pub fn new(g: &Gpu, size: [u32; 2]) -> Self {
@@ -19,9 +23,14 @@ impl Surface {
             &g.pipeline().render.get_bind_group_layout(0),
             &[camera.as_entire_binding()],
         );
+        let world_group = g.bind(
+            &g.pipeline().world.get_bind_group_layout(0),
+            &[camera.as_entire_binding()],
+        );
         Self {
             size,
             uv: make(TextureFormat::Rgba16Float),
+            world: make(TextureFormat::Rgba32Float),
             hits: g.texture(
                 size,
                 TextureFormat::Rg32Uint,
@@ -31,6 +40,7 @@ impl Surface {
             depth: make(TextureFormat::Depth32Float),
             camera,
             group,
+            world_group,
         }
     }
     pub fn render(
@@ -69,7 +79,7 @@ impl Surface {
                     view: &self.depth,
                     depth_ops: Some(Operations {
                         load: LoadOp::Clear(1.),
-                        store: StoreOp::Discard,
+                        store: StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
@@ -77,6 +87,34 @@ impl Surface {
             });
             pass.set_pipeline(&g.pipeline().render);
             pass.set_bind_group(0, &self.group, &[]);
+            for m in &scene.meshes {
+                m.draw(&mut pass);
+            }
+        }
+        {
+            let mut pass = enc.begin_render_pass(&RenderPassDescriptor {
+                label: Some("3D world position"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &self.world,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&g.pipeline().world);
+            pass.set_bind_group(0, &self.world_group, &[]);
             for m in &scene.meshes {
                 m.draw(&mut pass);
             }

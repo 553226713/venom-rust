@@ -14,6 +14,7 @@ use super::{
     stage_preview::StagePreviewRenderer,
     theme,
 };
+use crate::dialog::BaseDialog;
 
 const OUTPUT_COLORS: [Color32; 4] = [
     Color32::from_rgb(113, 202, 185),
@@ -35,6 +36,9 @@ pub struct StageView {
 
     pub(super) scene_selection: Option<String>,
     pub(super) selected_projector: Option<String>,
+    pub(super) selected_surface: Option<String>,
+    pub(super) selected_stage: bool,
+    pub(super) preview_open: bool,
 }
 
 impl StageView {
@@ -76,11 +80,39 @@ impl StageView {
     pub fn open_masks(&mut self, id: String) {
         self.scene_view.masks(id);
     }
+    pub fn edit_masks(&mut self, output: String, mask: Option<String>) {
+        self.scene_view.edit_masks(output, mask);
+    }
+    pub fn draw_mask(&mut self, output: String, mask: Option<String>) {
+        self.scene_view.draw_mask(output, mask);
+    }
+    pub fn open_surfaces(&mut self) {
+        self.scene_view.open_surfaces();
+    }
     pub fn take_selection(&mut self) -> Option<SelectionTarget> {
-        self.scene_view
-            .shapes
-            .take_selection_event()
-            .map(SelectionTarget::Surface)
+        let event = self.scene_view.shapes.take_selection_event();
+        if let Some(output) = self.scene_view.shapes.selected_output() {
+            return event.map(|id| SelectionTarget::Mask {
+                output: output.to_owned(),
+                id,
+            });
+        }
+        event.map(SelectionTarget::Surface)
+    }
+    pub fn editing_output_mask(&self) -> bool {
+        self.scene_view.shapes.editing_output()
+    }
+
+    pub fn wants_inspector(&self) -> bool {
+        self.scene_view.wants_inspector()
+    }
+
+    pub fn select_point(
+        &mut self,
+        output: &str,
+        handle: crate::calibration_handle::CalibrationHandle,
+    ) {
+        self.scene_view.select_point(output, handle);
     }
 
     pub fn selected_point(&self, id: &str) -> Option<crate::calibration_handle::CalibrationHandle> {
@@ -98,9 +130,6 @@ impl StageView {
         self.scene_view.shapes.clear_nodes();
     }
 
-    pub fn show_scene(&mut self) {
-        self.scene_view.finish_tool();
-    }
     pub fn draw(
         &mut self,
         ui: &mut egui::Ui,
@@ -108,80 +137,99 @@ impl StageView {
         position: PlaybackSnapshot,
         draft: Option<(Vec<CueDraft<'_>>, u64)>,
         (solo, selected): (Option<&str>, Option<&str>),
-        device_ui: (&mut super::preview_sound::PreviewSound, bool, bool),
+        (x11, editable): (bool, bool),
     ) -> Option<StageAction> {
-        let (audio, x11, editable) = device_ui;
         let frame = draft.as_ref().map_or(position.frame, |(_, frame)| *frame);
         let project = document.project();
-        let stage = &project.stage;
         self.routing.update(project, x11);
         if x11 {
             ui.ctx().request_repaint_after(Duration::from_secs(2));
         }
-        let mut settings = false;
-        ui.horizontal_wrapped(|ui| {
-            let compact = ui.available_width() < 565.;
-            let mut options = |ui: &mut egui::Ui| {
-                audio.button(ui);
-                settings = ui
-                    .add_enabled(
-                        editable,
-                        egui::Button::new(theme::mono(format!(
-                            "{} × {} px",
-                            stage.width, stage.height
-                        ))),
-                    )
-                    .on_hover_text(tr("Stage setup"))
-                    .clicked();
-            };
-            if compact {
-                ui.menu_button(tr("Stage"), &mut options);
-            } else {
-                ui.label(theme::title(tr("Stage")));
-                options(ui);
-            }
-            let label = if self.expanded {
-                tr("Restore layout")
-            } else {
-                tr("Expand stage")
-            };
-            if ui
-                .selectable_label(self.expanded, label)
-                .on_hover_text(format!("{label}  F11"))
-                .clicked()
-            {
-                self.expanded = !self.expanded;
-            }
-            self.scene_view
-                .view_controls(ui, self.scene_selection.is_some());
-            if ui.available_width() > 100. {
-                ui.label(theme::mono(venom::localization::message(
-                    "Frame {frame}",
-                    &[("frame", &frame)],
-                )));
-            }
-        });
-        if settings {
-            return Some(StageAction::OpenCanvasSettings);
-        }
         let can_edit = editable
             && draft.is_none()
             && position.state != venom::playback::PlaybackState::Playing;
-        let frames = self.preview_renderer.frames(
-            document,
-            frame,
-            draft.as_ref().map_or(&[], |(cues, _)| cues.as_slice()),
-            solo,
-        );
-        self.scene_view.draw(
+        let drafts: &[CueDraft<'_>] = draft.as_ref().map_or(&[], |(cues, _)| cues.as_slice());
+        let frames = self.preview_renderer.frames(document, frame, drafts, solo);
+        self.scene_view.set_dialog_open(self.preview_open);
+        let action = self.scene_view.draw(
             ui,
             document,
             self.scene_selection.as_deref(),
             self.selected_projector.as_deref(),
+            self.selected_surface.as_deref(),
+            self.selected_stage,
             can_edit,
             (&mut self.preview_renderer, frames),
             &self.routing,
             selected,
-        )
+            self.expanded,
+        );
+        if self.preview_open {
+            self.show_projector_preview(ui.ctx(), document, frame, drafts, solo);
+        }
+        action
+    }
+
+    fn show_projector_preview(
+        &mut self,
+        ctx: &egui::Context,
+        document: &Document,
+        frame: u64,
+        drafts: &[CueDraft<'_>],
+        solo: Option<&str>,
+    ) {
+        let Some(id) = self.selected_projector.as_deref() else {
+            self.preview_open = false;
+            return;
+        };
+        let Some(output) = document
+            .project()
+            .stage
+            .outputs
+            .iter()
+            .find(|output| output.id == id)
+        else {
+            self.preview_open = false;
+            return;
+        };
+        self.preview_renderer.prepare_outputs(ctx, document, None);
+        let frames = self.preview_renderer.frames(document, frame, drafts, solo);
+        let pixels = [output.width.get() as usize, output.height.get() as usize];
+        let aspect = pixels[0] as f32 / pixels[1] as f32;
+        let dialog_width = (ctx.content_rect().width() - 140.0).clamp(360.0, 980.0);
+        let response = BaseDialog::new(("projector-preview", &output.id), tr("Projector preview"))
+            .width(dialog_width)
+            .show(ctx, |ui| {
+                let max_height = (ctx.content_rect().height() - 220.0).max(120.0);
+                let mut width = ui.available_width();
+                let mut height = width / aspect;
+                if height > max_height {
+                    height = max_height;
+                    width = height * aspect;
+                }
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+                let scale = rect.width() / pixels[0] as f32;
+                self.preview_renderer.draw(
+                    &ui.painter_at(rect),
+                    rect,
+                    scale,
+                    &frames,
+                    Some(output),
+                    pixels,
+                    false,
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(theme::muted(format!(
+                        "{} × {} px",
+                        output.width, output.height
+                    )));
+                    ui.label(theme::muted(tr("Follows the current playback frame")));
+                });
+            });
+        if response.closed {
+            self.preview_open = false;
+        }
     }
 }

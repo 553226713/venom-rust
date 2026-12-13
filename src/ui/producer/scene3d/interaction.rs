@@ -1,6 +1,8 @@
+use super::coverage::{self, CoverageDrag};
 use super::drag_target::DragTarget;
+use super::projector_gizmo::{self, ProjectorDrag};
 use super::{
-    SceneEdit, SceneObject, SceneView, ScreenEdit, StageAction, theme, transform::Transform,
+    SceneEdit, SceneObject, SceneView, ScreenEdit, StageAction, Tool, theme, transform::Transform,
 };
 use eframe::egui::{self, Key, PointerButton, Pos2, Rect, Response, Stroke, Ui, Vec2, pos2, vec2};
 use glam::{Vec3, vec3};
@@ -81,6 +83,118 @@ impl SceneView {
         } else {
             self.pending_pick.as_ref().map(|p| p.pos).or(pos)
         };
+        if start && self.tool == Tool::Select && editable {
+            let aim = self.aim_handle.as_ref().map(|handle| {
+                (
+                    handle.id.clone(),
+                    handle.screen,
+                    handle.target,
+                    handle.metres,
+                )
+            });
+            if let Some((id, screen, target, metres)) = aim
+                && output == Some(id.as_str())
+                && pos.is_some_and(|pos| pos.distance(screen) <= 11.)
+                && let Some(selected) = outputs.iter().find(|o| o.id == id)
+            {
+                self.drag = None;
+                self.projector_drag = Some(ProjectorDrag::Aim {
+                    output: selected.clone(),
+                    origin: pos.unwrap(),
+                    target,
+                    metres,
+                    camera: self.camera,
+                });
+                return Some(StageAction::Projector(id));
+            }
+            let zoom = self.zoom_handle.as_ref().map(|handle| {
+                (
+                    handle.id.clone(),
+                    handle.screen,
+                    handle.aim_screen,
+                    handle.ratio,
+                    handle.radius,
+                )
+            });
+            if let Some((id, screen, aim_screen, ratio, radius)) = zoom
+                && output == Some(id.as_str())
+                && pos.is_some_and(|pos| pos.distance(screen) <= 11.)
+                && let Some(selected) = outputs.iter().find(|o| o.id == id)
+            {
+                self.drag = None;
+                self.projector_drag = Some(ProjectorDrag::Zoom {
+                    output: selected.clone(),
+                    aim_screen,
+                    start_ratio: ratio,
+                    start_radius: radius,
+                });
+                return Some(StageAction::Projector(id));
+            }
+        }
+        if start
+            && let Tool::PlaceProjector(id) = &self.tool
+            && let Some(pos) = pos
+            && let Some((origin, direction)) = self.camera.ray(rect, pos)
+            && let Some((object, patch, point)) = coverage::raycast(objects, origin, direction)
+            && let Some(uv) = coverage::uv_on_patch(&objects[object].patches()[patch], point)
+        {
+            self.pending_pick = None;
+            self.coverage = Some(CoverageDrag {
+                output: id.clone(),
+                object,
+                patch,
+                start: uv,
+                current: uv,
+            });
+            return None;
+        }
+        if self.coverage.is_some() {
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                self.coverage = None;
+                return None;
+            }
+            if let Some(drag) = &mut self.coverage
+                && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+                && let Some((origin, direction)) = self.camera.ray(rect, pos)
+                && let Some(patch) = objects
+                    .get(drag.object)
+                    .and_then(|object| object.patches().get(drag.patch).copied())
+                && let Some(point) = coverage::plane_hit(&patch, origin, direction)
+                && let Some(uv) = coverage::uv_on_patch(&patch, point)
+            {
+                drag.current = uv;
+            }
+            if r.drag_stopped_by(PointerButton::Primary) {
+                let drag = self.coverage.take().expect("coverage drag");
+                let object = objects.get(drag.object)?;
+                let patches = object.patches();
+                let patch = patches.get(drag.patch)?;
+                let Some(output) = outputs.iter().find(|output| output.id == drag.output) else {
+                    self.finish_tool();
+                    return None;
+                };
+                let placed = if drag.is_click() {
+                    let [u, v, ..] = drag.rect();
+                    let point = projector_gizmo::region_quad(patch, [u, v, u, v])[0];
+                    projector_gizmo::place_on_object(output, object, point, self.camera)
+                } else {
+                    let region = drag.snapped_rect(
+                        patch,
+                        output.width.get() as f32 / output.height.get() as f32,
+                    );
+                    projector_gizmo::place_region(output, patch, region, self.camera.eye())
+                };
+                self.finish_tool();
+                return placed.map(|mut output| {
+                    if let Some(projector) = output.projector.as_mut() {
+                        projector.auto_blend = true;
+                    }
+                    output.calibration = None;
+                    StageAction::Screen(Box::new(ScreenEdit::Update(output)))
+                });
+            }
+            return None;
+        }
         let handle = if self.survey.is_none() && editable {
             self.handles(ui, rect, pos)
         } else {
@@ -111,12 +225,27 @@ impl SceneView {
                 }
                 return None;
             }
+            if let Tool::PlaceProjector(id) = &self.tool {
+                if let Some((index, world)) = picked
+                    && let Some(object) = objects.get(index)
+                    && let Some(output) = outputs.iter().find(|output| &output.id == id)
+                    && let Some(edit) =
+                        projector_gizmo::place_on_object(output, object, world, self.camera)
+                {
+                    self.finish_tool();
+                    return Some(StageAction::Screen(Box::new(ScreenEdit::Update(edit))));
+                }
+                return None;
+            }
             let hits: Vec<_> = self
                 .projector_labels
                 .iter()
                 .rev()
                 .filter_map(|(i, label)| {
                     let o = outputs.get(*i)?;
+                    if !o.visible {
+                        return None;
+                    }
                     let p = o.projector.as_ref().filter(|p| p.enabled)?;
                     let center = self.camera.project(rect, p.position)?;
                     (center.distance(pos) <= 11. || label.contains(pos)).then_some((o, p.position))

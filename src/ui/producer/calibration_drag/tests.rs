@@ -16,6 +16,7 @@ fn output() -> StageOutput {
         rotation: Default::default(),
         id: "left".into(),
         name: None,
+        visible: true,
         x: 0,
         y: 0,
         width: NonZeroU32::new(100).unwrap(),
@@ -69,6 +70,7 @@ fn snap_preserves_grab_offset_and_uses_adjacent_edges() {
     right.x = 90;
     let stage = venom::model::Stage {
         surfaces: vec![],
+        legacy_cameras: vec![],
         width: NonZeroU32::new(200).unwrap(),
         height: NonZeroU32::new(100).unwrap(),
         outputs: vec![output(), right],

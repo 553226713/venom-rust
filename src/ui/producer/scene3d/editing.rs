@@ -23,39 +23,32 @@ impl SceneView {
         editable: bool,
     ) -> Option<StageAction> {
         let stage = &document.project().stage;
-        let pixels = [stage.width.get() as usize, stage.height.get() as usize];
-        let extent = if output.is_some() {
-            [ProjectionShape::OUTPUT_UNITS as i32; 2]
-        } else {
-            Coordinates::stage(egui::Rect::NOTHING, pixels).extent
-        };
         self.shapes.set_output(output.map(|o| o.id.clone()));
-        let shapes = output.map_or(stage.surfaces.as_slice(), |o| &o.masks);
-        ui.horizontal_wrapped(|ui| {
-            let edit = self.shapes.toolbar(
-                ui,
-                shapes,
-                extent,
-                |id| {
-                    document
-                        .project()
-                        .layers
-                        .iter()
-                        .flat_map(|l| &l.cues)
-                        .filter(|c| c.surface_id.as_deref() == Some(id))
-                        .count()
-                },
-                editable,
-            );
-            edit.map(StageAction::Shape).or_else(|| {
-                if output.is_none() {
-                    self.surface_binding(ui, document, selected, editable)
-                } else {
-                    None
-                }
-            })
+        let shapes: Vec<ProjectionShape> = output.map_or_else(
+            || {
+                stage
+                    .surfaces
+                    .iter()
+                    .filter(|shape| shape.visible)
+                    .cloned()
+                    .collect()
+            },
+            |o| {
+                o.masks
+                    .iter()
+                    .filter(|shape| shape.visible)
+                    .cloned()
+                    .collect()
+            },
+        );
+        let edit = self.shapes.toolbar(ui, &shapes, editable);
+        edit.map(StageAction::Shape).or_else(|| {
+            if output.is_none() {
+                self.surface_binding(ui, document, selected, editable)
+            } else {
+                None
+            }
         })
-        .inner
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -73,6 +66,7 @@ impl SceneView {
         let stage = &project.stage;
         let engine_pixels = [stage.width.get() as usize, stage.height.get() as usize];
         let geometry = matches!(self.tool, Tool::Geometry(_));
+        let mask_editing = matches!(self.tool, Tool::Masks(_) | Tool::Surfaces);
         let (painter, canvas, scale) = self.framing.draw(
             ui,
             stage,
@@ -105,7 +99,7 @@ impl SceneView {
         };
         // A composed output already covers the lens. Only draw the mesh for
         // UV editing or when the operator has no active signal to align.
-        if output.is_some_and(|o| o.test_pattern.is_some() || !frames.is_empty()) {
+        if output.is_some() || !frames.is_empty() {
             ui.painter_at(rect)
                 .rect_filled(rect, 3, egui::Color32::from_rgb(15, 21, 30));
         } else {
@@ -120,12 +114,15 @@ impl SceneView {
                     out: Option<&StageOutput>,
                     mask_draft: bool| {
             if chart && let Some(viewport) = &self.viewport {
+                renderer.prepare_outputs(ui.ctx(), document, None);
                 renderer.draw_scene(
                     &painter,
                     rect,
                     frames,
                     engine_pixels,
                     viewport.surface.uv.clone(),
+                    viewport.surface.world.clone(),
+                    &stage.outputs,
                 );
             } else {
                 renderer.draw(
@@ -139,7 +136,7 @@ impl SceneView {
                 );
             }
         };
-        let editable = editable && !self.framing.panning() && !self.shapes.confirming_delete();
+        let editable = editable && !self.framing.panning();
         if geometry && let Some(o) = output {
             return self
                 .geometry
@@ -194,22 +191,42 @@ impl SceneView {
         let pixels = output.map_or(engine_pixels, |o| {
             [o.width.get() as usize, o.height.get() as usize]
         });
-        let shapes = output.map_or(stage.surfaces.as_slice(), |o| &o.masks);
+        let shapes: Vec<ProjectionShape> = output.map_or_else(
+            || {
+                stage
+                    .surfaces
+                    .iter()
+                    .filter(|shape| shape.visible)
+                    .cloned()
+                    .collect()
+            },
+            |o| {
+                o.masks
+                    .iter()
+                    .filter(|shape| shape.visible)
+                    .cloned()
+                    .collect()
+            },
+        );
         let coords = if output.is_some() {
             Coordinates::output(view)
         } else {
             Coordinates::stage(canvas, engine_pixels)
         };
-        let shape_action = if editable {
-            self.shapes.interact(response, &coords, shapes, pixels)
+        let shape_action = if editable && mask_editing {
+            self.shapes.interact(response, &coords, &shapes, pixels)
         } else {
             None
         };
-        let draft = self
-            .shapes
-            .draft()
-            .filter(|s| s.outline.validate())
-            .cloned();
+        // Preview the in-progress outline as-is. Full validation flattens and
+        // intersects every contour, which is too expensive per drag frame and
+        // made the mask fill flicker between the draft and committed shape.
+        // The outline is validated once on release by `ShapeEditor::save`.
+        let draft = if mask_editing {
+            self.shapes.draft().cloned()
+        } else {
+            None
+        };
         let mut frames = frames;
         let mut composed = None;
         if let Some(draft) = &draft {
@@ -233,7 +250,9 @@ impl SceneView {
             composed.as_ref().or(output),
             composed.is_some(),
         );
-        self.shapes.paint(&ui.painter_at(rect), &coords, shapes);
+        if mask_editing {
+            self.shapes.paint(&ui.painter_at(rect), &coords, &shapes);
+        }
         if let Some(edit) = shape_action {
             return Some(StageAction::Shape(edit));
         }
@@ -244,7 +263,7 @@ impl SceneView {
                 .ctx()
                 .pointer_interact_pos()
                 .filter(|point| painter.clip_rect().contains(*point))
-            && let Some(shape) = hit_shape(&coords, shapes, pointer)
+            && let Some(shape) = hit_shape(&coords, &shapes, pointer)
             && let Some(placement) = coords.placement(&shape.outline)
         {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);

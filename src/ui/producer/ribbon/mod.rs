@@ -11,7 +11,7 @@ use venom::{
     producer::Document,
 };
 
-use super::{live_panel::LivePanel, theme};
+use super::{live_panel::LivePanel, preview_sound::PreviewSound, theme};
 use tab::RibbonTab;
 
 pub use command::RibbonCommand;
@@ -46,7 +46,7 @@ impl Ribbon {
         position: PlaybackSnapshot,
         selected: Option<&MediaCue>,
         selected_count: usize,
-        (enabled, dirty, live): (bool, bool, &LivePanel),
+        (enabled, dirty, live, audio): (bool, bool, &LivePanel, &mut PreviewSound),
     ) -> Option<RibbonCommand> {
         self.tabs(ui, document, dirty);
         let mut activated = None;
@@ -228,14 +228,11 @@ impl Ribbon {
                     ],
                     &mut activated,
                 );
-            }
-            RibbonTab::Stage => {
-                commands(
-                    ui,
-                    tr("Stage"),
-                    &[(RibbonCommand::StageScene, has_project)],
-                    &mut activated,
-                );
+                ui.separator();
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| audio.button(ui));
+                    ui.label(theme::muted(tr("Audio")).size(11.0));
+                });
             }
             RibbonTab::View => {
                 ui.vertical(|ui| {
@@ -342,7 +339,6 @@ fn command_button(
 ) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| {
         let width = match command {
-            RibbonCommand::StageScene => 126.0,
             RibbonCommand::LiveSettings | RibbonCommand::ResetLayout => 95.0,
             RibbonCommand::LivePlayback
             | RibbonCommand::LiveResume

@@ -120,6 +120,47 @@ pub fn output(ui: &mut Ui, stage: &Stage, output: &StageOutput, color: Color32) 
     });
 }
 
+pub fn mask(ui: &mut Ui, shape: &ProjectionShape, output: &StageOutput, color: Color32) {
+    card(ui, 104.0, |_, painter, rect| {
+        let raster = fit_rect(rect, output.width.get() as f32, output.height.get() as f32);
+        painter.rect_filled(raster, 2, Color32::from_rgb(25, 31, 40));
+        painter.rect_stroke(
+            raster,
+            2,
+            Stroke::new(1.0, theme::BORDER),
+            egui::StrokeKind::Inside,
+        );
+        let units = ProjectionShape::OUTPUT_UNITS;
+        for path in shape.outline.flattened(2.0) {
+            let points: Vec<_> = path
+                .iter()
+                .map(|point| {
+                    Pos2::new(
+                        raster.left() + raster.width() * (point[0] / units) as f32,
+                        raster.top() + raster.height() * (point[1] / units) as f32,
+                    )
+                })
+                .collect();
+            if points.len() >= 2 {
+                painter.add(egui::Shape::closed_line(points, Stroke::new(1.5, color)));
+            }
+        }
+        painter.text(
+            rect.left_bottom() + vec2(0.0, 4.0),
+            Align2::LEFT_BOTTOM,
+            venom::localization::message(
+                "{count} node(s)",
+                &[(
+                    "count",
+                    &shape.outline.contours.iter().map(Vec::len).sum::<usize>(),
+                )],
+            ),
+            FontId::monospace(10.5),
+            theme::MUTED,
+        );
+    });
+}
+
 pub fn surface(ui: &mut Ui, shape: &ProjectionShape, stage: &Stage) {
     card(ui, 104.0, |_, painter, rect| {
         let stage_rect = fit_rect(rect, stage.width.get() as f32, stage.height.get() as f32);

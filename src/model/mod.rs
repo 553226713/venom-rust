@@ -24,6 +24,10 @@ mod project;
 mod scene3d;
 mod scene_cue;
 pub use scene3d::{MeshModel, Primitive, Projector, SceneObject};
+
+pub(crate) fn default_true() -> bool {
+    true
+}
 mod section_end;
 mod show;
 mod show_section;

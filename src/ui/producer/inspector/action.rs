@@ -3,6 +3,7 @@ use venom::{
     producer::{CueEdit, ScreenEdit, SectionEdit, ShapeEdit, TimelineAnnotation, TrackEdit},
 };
 
+use crate::calibration_handle::CalibrationHandle;
 use crate::{media_library::MediaAction, output_routing::Target, selection::SelectionTarget};
 
 pub enum InspectorAction {
@@ -11,9 +12,16 @@ pub enum InspectorAction {
     ExportPreset(String),
     ImportPreset,
     Select(SelectionTarget),
+    SelectPoint {
+        output: String,
+        handle: CalibrationHandle,
+    },
     Media(MediaAction),
     Timeline(crate::timeline_command::TimelineCommand),
-    SetOutputTarget { id: String, target: Option<Target> },
+    SetOutputTarget {
+        id: String,
+        target: Option<Target>,
+    },
     PreviewOutput(String),
     EditMasks(String),
     Playback(PlaybackCommand),

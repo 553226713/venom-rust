@@ -12,18 +12,20 @@ use venom::{
 use view::View;
 
 type Maps = HashMap<String, eframe::egui_wgpu::wgpu::TextureView>;
+type Warps = HashMap<String, eframe::egui_wgpu::wgpu::TextureView>;
 type Key = (
     Vec<StageOutput>,
     Vec<SceneObject>,
     HashMap<String, AssetRef>,
 );
-type Build = JoinHandle<Result<(Scene, Maps), String>>;
+type Build = JoinHandle<Result<(Scene, Maps, Warps), String>>;
 #[derive(Default)]
 pub struct Projections {
     key: Option<Key>,
     worker: Option<Build>,
     scene: Scene,
     maps: Maps,
+    warps: Warps,
     pub(crate) error: Option<String>,
     retry: Option<std::time::Instant>,
 }
@@ -67,9 +69,10 @@ impl Projections {
                 .unwrap_or_else(|_| Err(tr("Projection failed").into()));
             if current {
                 match result {
-                    Ok((scene, maps)) => {
+                    Ok((scene, maps, warps)) => {
                         self.scene = scene;
                         self.maps = maps;
+                        self.warps = warps;
                         self.error = None;
                     }
                     Err(e) => {
@@ -94,6 +97,7 @@ impl Projections {
         if outputs.is_empty() {
             self.scene = Scene::default();
             self.maps.clear();
+            self.warps.clear();
             return;
         }
         let Some((gpu, _)) = gpu_scene::state(ctx) else {
@@ -117,8 +121,8 @@ impl Projections {
                 }
             }
             scene.update(&gpu, &objects, |_| None, false)?;
-            let maps = View::build(&gpu, &scene, &outputs)?;
-            Ok((scene, maps))
+            let (maps, warps) = View::build(&gpu, &scene, &outputs)?;
+            Ok((scene, maps, warps))
         }));
     }
     #[allow(dead_code)]
@@ -126,6 +130,10 @@ impl Projections {
         !o.projector.as_ref().is_some_and(|p| p.enabled)
             || o.test_pattern.is_some()
             || (self.worker.is_none() && self.error.is_none() && self.maps.contains_key(&o.id))
+    }
+    #[allow(dead_code)]
+    pub fn building(&self) -> bool {
+        self.worker.is_some()
     }
     pub fn warp(
         &self,
@@ -163,5 +171,18 @@ impl Projections {
             );
         }
         Err(())
+    }
+
+    /// Returns the calibration warp (output pixel to content coordinate) and
+    /// the projector visibility/weight map for one output.
+    #[allow(dead_code)]
+    pub fn views(
+        &self,
+        id: &str,
+    ) -> (
+        Option<eframe::egui_wgpu::wgpu::TextureView>,
+        Option<eframe::egui_wgpu::wgpu::TextureView>,
+    ) {
+        (self.warps.get(id).cloned(), self.maps.get(id).cloned())
     }
 }

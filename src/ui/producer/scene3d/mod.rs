@@ -2,23 +2,27 @@ mod editing;
 mod framing;
 mod geometry;
 mod tool;
+mod toolbar;
 mod tree;
 use tool::Tool;
 mod camera;
+mod coverage;
 mod drag_target;
 mod interaction;
 mod models;
 mod navigation;
 mod pick;
 mod pointer;
+mod polygon;
 pub(crate) use pointer::drag_position;
+mod projector_gizmo;
 mod projectors;
 mod readback;
+mod stage_controls;
 mod survey;
 #[cfg(test)]
 mod tests;
 mod transform;
-mod view_controls;
 mod viewport;
 
 use crate::stage_preview::StagePreviewRenderer;
@@ -42,7 +46,7 @@ use eframe::egui::{self, Color32, Rect, Stroke, Ui, pos2, vec2};
 use glam::{Vec3, vec3};
 use models::Models;
 use venom::{
-    localization::{message, tr},
+    localization::tr,
     model::{Primitive, SceneObject},
     producer::SceneEdit,
 };
@@ -73,6 +77,13 @@ pub struct SceneView {
     bounds: Option<Rect>,
     keyboard: bool,
     projector_labels: Vec<(usize, Rect)>,
+    aim_handle: Option<projector_gizmo::AimHandle>,
+    zoom_handle: Option<projector_gizmo::ZoomHandle>,
+    projector_drag: Option<projector_gizmo::ProjectorDrag>,
+    coverage: Option<coverage::CoverageDrag>,
+    /// A modal dialog owns the screen; hide the floating toolbar so it does
+    /// not peek over the dialog.
+    dialog_open: bool,
 }
 
 impl SceneView {
@@ -86,7 +97,12 @@ impl SceneView {
         self.framing = Default::default();
         self.pending_pick = None;
         self.drag = None;
+        self.projector_drag = None;
+        self.coverage = None;
         self.survey = None;
+    }
+    pub fn set_dialog_open(&mut self, open: bool) {
+        self.dialog_open = open;
     }
     pub fn projector(&mut self, id: String) {
         self.finish_tool();
@@ -95,6 +111,39 @@ impl SceneView {
     pub fn masks(&mut self, id: String) {
         self.finish_tool();
         self.tool = Tool::Masks(id);
+    }
+    pub fn wants_inspector(&self) -> bool {
+        matches!(
+            self.tool,
+            Tool::Geometry(_) | Tool::Masks(_) | Tool::Surfaces
+        )
+    }
+    pub fn edit_masks(&mut self, output: String, mask: Option<String>) {
+        self.masks(output.clone());
+        self.shapes.set_output(Some(output));
+        if let Some(mask) = mask {
+            self.shapes.select_shape(mask);
+        } else {
+            self.shapes.clear_selection();
+        }
+    }
+    pub fn draw_mask(&mut self, output: String, mask: Option<String>) {
+        let append_hole = mask.is_some();
+        self.edit_masks(output, mask);
+        self.shapes.start_pen(append_hole);
+    }
+    /// Selects a calibration point from the inspector and opens geometry
+    /// adjustment so the same handle is highlighted on the stage.
+    pub fn select_point(
+        &mut self,
+        output: &str,
+        handle: crate::calibration_handle::CalibrationHandle,
+    ) {
+        if !matches!(&self.tool, Tool::Geometry(id) if id == output) {
+            self.finish_tool();
+            self.tool = Tool::Geometry(output.to_owned());
+        }
+        self.geometry.select(output, Some(handle));
     }
     pub fn selected_point(&self, id: &str) -> Option<crate::calibration_handle::CalibrationHandle> {
         self.geometry.selected_point(id)
@@ -106,10 +155,13 @@ impl SceneView {
         document: &venom::producer::Document,
         selected: Option<&str>,
         selected_output: Option<&str>,
+        selected_surface: Option<&str>,
+        selected_stage: bool,
         editable: bool,
         preview: (&mut StagePreviewRenderer, Vec<PreviewFrame<'_>>),
         routing: &crate::layout_routing::LayoutRouting,
         selected_cue: Option<&str>,
+        expanded: bool,
     ) -> Option<StageAction> {
         let available = ui.available_rect_before_wrap();
         let width = (available.width() * 0.2)
@@ -126,7 +178,14 @@ impl SceneView {
             &mut tree,
             document.project(),
             &preview.1,
-            (selected, selected_output, selected_cue),
+            tree::TreeContext {
+                object: selected,
+                output: selected_output,
+                cue: selected_cue,
+                surface: selected_surface,
+                expanded,
+                selected_stage,
+            },
         );
         ui.painter().vline(
             tree_rect.right(),
@@ -185,107 +244,25 @@ impl SceneView {
         }
         if self.survey.is_none()
             && self.tool == Tool::Select
+            && empty
             && (selected_output.is_none() || ui.available_width() >= 400.)
         {
-            if empty {
-                ui.add_space((ui.available_height() * 0.22).max(0.));
-                ui.vertical_centered(|ui| {
-                    ui.heading(tr("Create your stage"));
-                    let help = "Choose a shape or import a model, then set its dimensions in the inspector.";
-                    ui.label(theme::muted(tr(help)));
-                    ui.add_space(12.);
-                });
-            }
-            ui.horizontal_wrapped(|ui| {
-                if empty {
-                    ui.add_space(((ui.available_width() - 132.) * 0.5).max(0.));
-                }
-
+            ui.add_space((ui.available_height() * 0.22).max(0.));
+            ui.vertical_centered(|ui| {
+                ui.heading(tr("Create your stage"));
+                let help =
+                    "Add a model from the stage tree, then set its dimensions in the inspector.";
+                ui.label(theme::muted(tr(help)));
+                ui.add_space(12.);
                 ui.add_enabled_ui(editable, |ui| {
-                    let menu = ui.menu_button(
-                        format!(
-                            "{}     ",
-                            tr(if empty { "Create stage" } else { "+ Add model" })
-                        ),
-                        |ui| {
-                            for shape in [1, 0, 2, 3].map(|i| Primitive::TEMPLATES[i].clone()) {
-                                if ui.button(tr(shape.label())).clicked() {
-                                    ui.close();
-                                    let title = tr(shape.label());
-                                    let name = (1..)
-                                        .map(|n| {
-                                            message(
-                                                "{shape} {number}",
-                                                &[("shape", &title), ("number", &n)],
-                                            )
-                                        })
-                                        .find(|name| !objects.iter().any(|o| &o.name == name))
-                                        .unwrap();
-                                    let mut object = SceneObject::new(shape, name);
-                                    object.position.x = objects.len() as f32 * 2.5;
-                                    action = Some(StageAction::Scene(SceneEdit::Add(object)));
-                                }
-                            }
-                            ui.separator();
-                            if ui.button(tr("Import GLB / OBJ…")).clicked() {
-                                action = Some(StageAction::ImportModel);
-                                ui.close();
-                            }
-                            ui.separator();
-                            for a in document.project().assets.iter().filter(|a| {
-                                a.managed && matches!(a.content.extension(), Some("glb" | "obj"))
-                            }) {
-                                if ui.button(&a.name).clicked() {
-                                    let Some(o) = model_object(a) else {
-                                        continue;
-                                    };
-                                    action = Some(StageAction::Scene(SceneEdit::Add(o)));
-                                    ui.close();
-                                }
-                            }
-                        },
-                    );
-                    let c = menu.response.rect.right_center() - vec2(12., 0.);
-                    ui.painter().add(egui::Shape::convex_polygon(
-                        vec![c + vec2(-4., -2.), c + vec2(4., -2.), c + vec2(0., 3.)],
-                        theme::TEXT,
-                        Stroke::NONE,
-                    ));
+                    ui.menu_button(tr("Add model"), |ui| {
+                        if let Some(edit) = tree::scene_menu(ui, document.project()) {
+                            action = Some(edit);
+                        }
+                    })
                 });
-                if ui.button(tr("Projection surfaces")).clicked() {
-                    self.finish_tool();
-                    self.tool = Tool::Surfaces;
-                }
-                if !empty
-                    && ui
-                        .add_enabled(
-                            editable && !objects.is_empty(),
-                            egui::Button::new(tr("+ Add projector")),
-                        )
-                        .clicked()
-                {
-                    let mut o = ScreenEdit::new_projector(&document.project().stage);
-                    let mut camera = Camera {
-                        yaw: 0.,
-                        pitch: 0.,
-                        ortho: true,
-                        ..Default::default()
-                    };
-                    camera.fit(
-                        objects,
-                        &self.models,
-                        o.width.get() as f32 / o.height.get() as f32,
-                    );
-                    if let Some(p) = &mut o.projector {
-                        p.position = (camera.target + Vec3::Z * (camera.distance * 1.3).max(0.1))
-                            .clamp(Vec3::splat(-10000.), Vec3::splat(10000.));
-                    }
-                    self.hide_projectors = false;
-                    self.fit = true;
-                    action = Some(StageAction::Screen(Box::new(ScreenEdit::Add(o))));
-                }
             });
-            if empty && self.tool == Tool::Select && preview.1.is_empty() {
+            if preview.1.is_empty() {
                 self.fit = true;
                 return action;
             }
@@ -314,95 +291,12 @@ impl SceneView {
                 self.finish_tool();
             }
             action = edit;
-        } else if self.tool != Tool::Select || selected_output.is_some() {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.;
-                if self.tool != Tool::Select {
-                    if ui.button(tr("Done")).clicked() {
-                        self.finish_tool();
-                        return;
-                    }
-                    self.framing.toolbar(ui);
-                }
-                if let Some(o) = outputs
-                    .iter()
-                    .find(|o| Some(o.id.as_str()) == self.tool.output().or(selected_output))
-                {
-                    if self.tool == Tool::Select
-                        && editable
-                        && o.projector.as_ref().is_some_and(|p| p.enabled)
-                        && ui.button(tr("Calibrate")).clicked()
-                    {
-                        self.finish_tool();
-                        self.survey = Some(Survey::new(o));
-                        action = Some(StageAction::Projector(o.id.clone()));
-                    }
-                    if matches!(self.tool, Tool::Select | Tool::Lens(_)) {
-                        if self.tool == Tool::Select && ui.button(tr("Preview")).clicked() {
-                            self.projector(o.id.clone());
-                        }
-                        if ui
-                            .add_enabled(
-                                editable || o.calibration.is_some(),
-                                egui::Button::new(tr("Geometry adjustment")),
-                            )
-                            .clicked()
-                        {
-                            self.finish_tool();
-                            self.tool = Tool::Geometry(o.id.clone());
-                            if o.calibration.is_none() {
-                                action =
-                                    Some(StageAction::Screen(Box::new(ScreenEdit::Calibrate {
-                                        id: o.id.clone(),
-                                        calibration: Some(
-                                            venom::model::ScreenCalibration::identity(),
-                                        ),
-                                    })));
-                            }
-                        }
-                    }
-                    if matches!(self.tool, Tool::Geometry(_))
-                        && let Some(cal) = &o.calibration
-                    {
-                        use venom::model::ScreenWarpMode;
-                        for (mode, label) in [
-                            (ScreenWarpMode::Corners, tr("Corners")),
-                            (ScreenWarpMode::Mesh, tr("Mesh")),
-                        ] {
-                            if ui
-                                .add_enabled(
-                                    editable,
-                                    egui::Button::selectable(cal.mode == mode, label),
-                                )
-                                .clicked()
-                                && mode != cal.mode
-                            {
-                                self.geometry = Default::default();
-                                action =
-                                    Some(StageAction::Screen(Box::new(ScreenEdit::Calibrate {
-                                        id: o.id.clone(),
-                                        calibration: Some(cal.with_mode(mode)),
-                                    })));
-                            }
-                        }
-                    }
-                    if matches!(self.tool, Tool::Select | Tool::Lens(_))
-                        && ui.button(tr("Output masks")).clicked()
-                    {
-                        self.masks(o.id.clone());
-                    }
-                }
-            });
         }
         let output = self
             .tool
             .output()
             .and_then(|id| outputs.iter().find(|o| o.id == id));
-        if matches!(self.tool, Tool::Masks(_) | Tool::Surfaces) {
-            action = self
-                .shape_tools(ui, document, output, selected_cue, editable)
-                .or(action.take());
-        }
+        let mut toolbar_action = None;
         ui.vertical(|ui| {
             let focus = if std::mem::take(&mut self.focus) {
                 objects
@@ -413,9 +307,24 @@ impl SceneView {
             };
             let size = ui.available_size().max(vec2(1., 1.));
             let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+            let (floating, toolbar_rect) = self.floating_toolbar(
+                ui,
+                rect,
+                document,
+                outputs,
+                selected_output,
+                selected_cue,
+                editable,
+            );
+            toolbar_action = floating;
+            let over_toolbar = toolbar_rect.is_some_and(|rect| {
+                ui.ctx()
+                    .pointer_interact_pos()
+                    .is_some_and(|pos| rect.contains(pos))
+            });
 
-            if self.tool != Tool::Select {
-                action = self
+            if self.tool != Tool::Select && !matches!(self.tool, Tool::PlaceProjector(_)) {
+                let edit = self
                     .edit(
                         ui,
                         &response,
@@ -426,6 +335,7 @@ impl SceneView {
                         preview,
                     )
                     .or(action.take());
+                action = toolbar_action.take().or(edit);
                 return;
             }
             let nav = if self.survey.is_some() && rect.width() < 350. {
@@ -454,7 +364,7 @@ impl SceneView {
                 }
                 self.fit = false;
             }
-            if self.drag.is_none() {
+            if self.drag.is_none() && self.projector_drag.is_none() && !over_toolbar {
                 if let Some(nav) = &nav {
                     nav.navigate(&mut self.camera);
                 }
@@ -472,6 +382,7 @@ impl SceneView {
                     .is_some_and(|d| !d.matches(selected, selected_output))
             {
                 self.drag = None;
+                self.projector_drag = None;
             }
             if let Some(drag) = &self.drag {
                 if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -491,35 +402,68 @@ impl SceneView {
                     }
                 }
             }
+            if let Some(drag) = self.projector_drag.take() {
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    // Dropped below.
+                } else if let Some(pos) =
+                    drag_position(&response).or_else(|| ui.input(|i| i.pointer.latest_pos()))
+                {
+                    if response.drag_stopped_by(egui::PointerButton::Primary) {
+                        if let Some(edit) = drag.edit(pos) {
+                            action = Some(edit);
+                        }
+                    } else if response.dragged_by(egui::PointerButton::Primary) {
+                        drag.preview(pos, &mut scene, &mut devices);
+                        self.projector_drag = Some(drag);
+                    }
+                }
+            }
             let objects = scene.as_ref();
             let outputs = devices.as_ref();
             let index = objects.iter().position(|o| Some(o.id.as_str()) == selected);
             self.paint(ui, rect, objects, index);
             if !self.hide_content
                 && !self.checker
-                && !preview.1.is_empty()
+                && (!preview.1.is_empty()
+                    || outputs.iter().any(|output| {
+                        output.visible
+                            && output.projector.as_ref().is_some_and(|p| p.enabled)
+                            && output.test_pattern.is_some()
+                    }))
                 && self.gpu_error.is_none()
                 && let Some(viewport) = &self.viewport
             {
                 let stage = &document.project().stage;
+                preview.0.prepare_outputs(ui.ctx(), document, None);
                 preview.0.draw_scene(
                     &ui.painter_at(rect),
                     rect,
                     &preview.1,
                     [stage.width.get() as usize, stage.height.get() as usize],
                     viewport.surface.uv.clone(),
+                    viewport.surface.world.clone(),
+                    outputs,
                 );
             }
             self.projector_labels.clear();
+            self.aim_handle = None;
+            self.zoom_handle = None;
             if !self.hide_projectors || self.survey.is_some() {
-                self.draw_projectors(ui, rect, outputs, selected_output);
+                self.draw_projectors(ui, rect, objects, outputs, selected_output);
+            }
+            if let Some(drag) = &self.coverage {
+                coverage::draw_overlay(ui, rect, objects, outputs, drag, self.camera);
             }
             let aligning = if let (Some(s), Some(o)) = (&mut self.survey, current) {
                 s.overlay(ui, &response, self.camera, o)
             } else {
                 false
             };
-            if !aligning && action.is_none() && !nav.as_ref().is_some_and(|n| n.active()) {
+            if !aligning
+                && action.is_none()
+                && !nav.as_ref().is_some_and(|n| n.active())
+                && !over_toolbar
+            {
                 action = self.interact(
                     ui,
                     &response,
@@ -548,7 +492,7 @@ impl SceneView {
         if matches!(action, Some(StageAction::Scene(SceneEdit::Add(_)))) {
             self.fit = true;
         }
-        action
+        toolbar_action.or(action)
     }
 
     fn paint(&mut self, ui: &Ui, rect: Rect, objects: &[SceneObject], selected: Option<usize>) {
@@ -574,7 +518,7 @@ impl SceneView {
         painter.rect_filled(rect, 3, Color32::from_rgb(15, 21, 30));
 
         let unfold = matches!(self.tool, Tool::Placement | Tool::Surfaces);
-        if self.tool == Tool::Select {
+        if matches!(self.tool, Tool::Select | Tool::PlaceProjector(_)) {
             let project = |p: Vec3| {
                 let q = matrix * p.extend(1.);
                 (q.z >= 0. && q.w > 0.).then(|| {
@@ -603,10 +547,11 @@ impl SceneView {
                     }
                 }
             }
-            // Reserve at most 256 MiB for the editor's five attachments.
+            // Reserve at most 256 MiB for the editor's six attachments, including
+            // the world-position target used to reproject projector light.
         }
         let physical = rect.size() * ui.ctx().pixels_per_point();
-        let scale = (256.0 * 1024. * 1024. / (28. * physical.x * physical.y))
+        let scale = (256.0 * 1024. * 1024. / (44. * physical.x * physical.y))
             .sqrt()
             .min(1.);
         let scale = scale.min(8192. / physical.x.max(physical.y));

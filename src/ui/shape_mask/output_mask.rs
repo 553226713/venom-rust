@@ -30,7 +30,14 @@ impl OutputMask {
         pixels: [usize; 2],
         size: [usize; 2],
     ) {
+        let masks: Vec<_> = masks
+            .iter()
+            .filter(|shape| shape.visible)
+            .cloned()
+            .collect();
         if masks.is_empty() {
+            self.texture = None;
+            self.cached.clear();
             return;
         }
         if self.texture.is_none()
@@ -42,7 +49,7 @@ impl OutputMask {
             let has_keep = masks.iter().any(|shape| shape.keep_inside);
             let mut keep = vec![if has_keep { 0 } else { 255 }; area];
             let mut block = vec![0; area];
-            for shape in masks {
+            for shape in &masks {
                 let layer = rasterize(shape, size, [ProjectionShape::OUTPUT_UNITS; 2], pixels);
                 let target = if shape.keep_inside {
                     &mut keep
@@ -72,7 +79,7 @@ impl OutputMask {
                     egui::TextureOptions::LINEAR,
                 ));
             }
-            self.cached = masks.to_vec();
+            self.cached = masks;
             self.pixels = pixels;
             self.size = size;
         }

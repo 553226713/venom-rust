@@ -23,6 +23,8 @@ mod layer_geometry;
 mod layout_calibration;
 mod layout_routing;
 
+#[path = "../gpu_scene/mod.rs"]
+mod gpu_scene;
 mod live_panel;
 mod local_show;
 #[path = "../localized_fonts.rs"]
@@ -45,8 +47,6 @@ mod preview_sound;
 #[path = "../projection/mod.rs"]
 mod projection;
 mod publication_center;
-#[path = "../gpu_scene/mod.rs"]
-mod gpu_scene;
 mod recent_project;
 mod recent_projects;
 mod ribbon;

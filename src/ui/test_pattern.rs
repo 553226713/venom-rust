@@ -65,7 +65,7 @@ impl TestPatternTexture {
     }
 }
 
-fn target_size(pixels: [usize; 2]) -> [usize; 2] {
+pub(crate) fn target_size(pixels: [usize; 2]) -> [usize; 2] {
     let width = pixels[0].max(1);
     let height = pixels[1].max(1);
     if width.max(height) <= MAX_DIMENSION {
@@ -78,7 +78,7 @@ fn target_size(pixels: [usize; 2]) -> [usize; 2] {
     ]
 }
 
-fn generate(
+pub(crate) fn generate(
     pattern: OutputTestPattern,
     size: [usize; 2],
     color: ColorCorrection,

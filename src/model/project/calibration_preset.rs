@@ -24,6 +24,7 @@ impl CalibrationPreset {
                 height: stage.height,
                 outputs,
                 surfaces: vec![],
+                legacy_cameras: vec![],
             },
         }
     }

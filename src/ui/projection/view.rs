@@ -14,7 +14,11 @@ pub(super) struct View {
     size: [u32; 2],
 }
 impl View {
-    pub fn build(g: &Gpu, scene: &Scene, outputs: &[StageOutput]) -> Result<super::Maps, String> {
+    pub fn build(
+        g: &Gpu,
+        scene: &Scene,
+        outputs: &[StageOutput],
+    ) -> Result<(super::Maps, super::Warps), String> {
         let limits = g.device.limits();
         let mut pixels = 0u64;
         let mut largest = 0;
@@ -67,11 +71,16 @@ impl View {
                     cache: None,
                 })
         });
-        Ok(outputs
-            .iter()
-            .zip(&views)
-            .map(|(o, v)| (o.id.clone(), v.finish(g, o, &views, pipeline)))
-            .collect())
+        let mut maps = super::Maps::new();
+        let mut warps = super::Warps::new();
+        for (o, v) in outputs.iter().zip(&views) {
+            let (map, warp) = v.finish(g, o, &views, pipeline);
+            maps.insert(o.id.clone(), map);
+            if let Some(warp) = warp {
+                warps.insert(o.id.clone(), warp);
+            }
+        }
+        Ok((maps, warps))
     }
     fn finish(
         &self,
@@ -79,7 +88,7 @@ impl View {
         o: &StageOutput,
         views: &[Self],
         pipeline: &ComputePipeline,
-    ) -> TextureView {
+    ) -> (TextureView, Option<TextureView>) {
         let [w, h] = self.size;
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32));
         let mut encoder = g.device.create_command_encoder(&Default::default());
@@ -89,7 +98,9 @@ impl View {
             .texture(
                 self.size,
                 TextureFormat::Rgba16Float,
-                TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
+                TextureUsages::STORAGE_BINDING
+                    | TextureUsages::TEXTURE_BINDING
+                    | TextureUsages::COPY_SRC,
             )
             .create_view(&Default::default());
         let sum = g.device.create_buffer(&BufferDescriptor {
@@ -129,7 +140,7 @@ impl View {
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
         g.queue.submit([encoder.finish()]);
-        output
+        (output, lookup)
     }
 }
 #[test]
@@ -157,7 +168,7 @@ fn projection_uses_nearest_visible_surface_and_normalizes_overlap() {
     let objects = [near, far];
     let mut scene = Scene::default();
     scene.update(&g, &objects, |_| None, false).unwrap();
-    let maps = View::build(&g, &scene, &[output.clone(), peer]).unwrap();
+    let (maps, _) = View::build(&g, &scene, &[output.clone(), peer]).unwrap();
     let map = maps[&output.id].texture();
     let center = sample(&g, map, 32, 32);
     for offset in [0, 2, 4] {

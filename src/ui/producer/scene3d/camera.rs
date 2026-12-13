@@ -1,4 +1,4 @@
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec3, vec3};
 use venom::model::SceneObject;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -71,6 +71,21 @@ impl Camera {
 }
 
 impl Camera {
+    pub fn eye(self) -> Vec3 {
+        self.target + self.orientation() * Vec3::Z * self.distance
+    }
+    /// World-space ray through a point in the viewport.
+    pub fn ray(self, rect: eframe::egui::Rect, pos: eframe::egui::Pos2) -> Option<(Vec3, Vec3)> {
+        let ndc = eframe::egui::vec2(
+            (pos.x - rect.left()) / rect.width() * 2. - 1.,
+            1. - (pos.y - rect.top()) / rect.height() * 2.,
+        );
+        let inverse = self.matrix(rect.aspect_ratio()).inverse();
+        let near = inverse.project_point3(vec3(ndc.x, ndc.y, 0.));
+        let far = inverse.project_point3(vec3(ndc.x, ndc.y, 1.));
+        let direction = (far - near).normalize_or_zero();
+        (direction != Vec3::ZERO).then_some((near, direction))
+    }
     pub fn project(self, rect: eframe::egui::Rect, point: Vec3) -> Option<eframe::egui::Pos2> {
         let q = self.matrix(rect.aspect_ratio()) * point.extend(1.);
         (q.w > 0. && q.z >= 0. && q.z <= q.w).then(|| {
@@ -119,5 +134,22 @@ impl Camera {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             self.distance = (self.distance * (-scroll * 0.003).exp()).clamp(0.01, 1000000.);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewport_center_ray_points_at_the_camera_target() {
+        let camera = Camera::default();
+        let rect = eframe::egui::Rect::from_min_size(
+            eframe::egui::pos2(0., 0.),
+            eframe::egui::vec2(1280., 720.),
+        );
+        let (origin, direction) = camera.ray(rect, rect.center()).unwrap();
+        let to_target = (camera.target - origin).normalize();
+        assert!(direction.dot(to_target) > 0.9999);
     }
 }

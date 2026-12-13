@@ -110,5 +110,9 @@ impl PropertyEditor for StageEditor {
             ui.label(theme::muted(tr("Scene objects")));
             ui.label(theme::mono(project.scene_objects.len().to_string()));
         });
+        ui.horizontal(|ui| {
+            ui.label(theme::muted(tr("Projection surfaces")));
+            ui.label(theme::mono(project.stage.surfaces.len().to_string()));
+        });
     }
 }

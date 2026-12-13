@@ -6,22 +6,18 @@ mod preset;
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, StrokeKind, vec2};
 use venom::{
-    localization::{message, tr},
-    model::{BezierNode, Outline, ProjectionShape},
+    localization::tr,
+    model::{BezierNode, Outline, ProjectionShape, Stage, StageOutput},
     producer::ShapeEdit,
 };
 
-use crate::{
-    dialog::{ConfirmAction, ConfirmDialog},
-    selection::NodeRef,
-    theme,
-};
+use crate::{selection::NodeRef, theme};
 pub use coordinates::Coordinates;
 use coordinates::{box_corners, handle};
 use drag::ShapeDrag;
 use drag_target::DragTarget;
 pub use interaction::hit_shape;
-use preset::Preset;
+pub(crate) use preset::Preset;
 
 #[derive(Default)]
 pub struct ShapeEditor {
@@ -34,12 +30,50 @@ pub struct ShapeEditor {
     pen_start: Option<Pos2>,
     drag: Option<ShapeDrag>,
     draft: Option<ProjectionShape>,
-    delete: Option<String>,
     error: Option<String>,
     selection_event: Option<String>,
 }
 
 impl ShapeEditor {
+    pub fn select_shape(&mut self, id: String) {
+        self.select(id);
+    }
+
+    /// Builds a centred rectangle surface for the stage outliner.
+    pub fn new_surface(stage: &Stage, existing: &[ProjectionShape]) -> ProjectionShape {
+        let pixels = [stage.width.get() as usize, stage.height.get() as usize];
+        let extent = Coordinates::stage(Rect::NOTHING, pixels).extent;
+        let outline = Preset::Rectangle.outline(extent.map(|v| v / 5), extent.map(|v| v * 3 / 5));
+        let name = std::iter::once(tr("Projection surface").to_owned())
+            .chain((2..).map(|index| format!("{} {index}", tr("Projection surface"))))
+            .find(|candidate| existing.iter().all(|shape| shape.name != *candidate))
+            .expect("finite surfaces always allow a new name");
+        ProjectionShape {
+            id: uuid::Uuid::new_v4().to_string(),
+            name,
+            outline,
+            feather: 0,
+            locked: false,
+            keep_inside: false,
+            visible: true,
+        }
+    }
+
+    /// Builds a centred mask preset for a projector output.
+    pub fn new_mask(output: &StageOutput, preset: Preset) -> ProjectionShape {
+        let extent = ProjectionShape::OUTPUT_UNITS as i32;
+        let outline = preset.outline([extent / 5; 2], [extent * 3 / 5; 2]);
+        ProjectionShape {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: unique_shape_name(preset.label(), &output.masks),
+            outline,
+            feather: 0,
+            locked: false,
+            keep_inside: false,
+            visible: true,
+        }
+    }
+
     pub fn set_output(&mut self, output: Option<String>) {
         if self.output != output {
             *self = Self {
@@ -63,6 +97,14 @@ impl ShapeEditor {
         self.selected.as_deref()
     }
 
+    pub fn editing_output(&self) -> bool {
+        self.output.is_some()
+    }
+
+    pub fn selected_output(&self) -> Option<&str> {
+        self.output.as_deref()
+    }
+
     pub fn selected_nodes(&self) -> Vec<NodeRef> {
         self.nodes.iter().copied().map(NodeRef::from).collect()
     }
@@ -75,23 +117,66 @@ impl ShapeEditor {
         self.drag.is_some() || self.pen_start.is_some()
     }
 
-    pub fn confirming_delete(&self) -> bool {
-        self.delete.is_some()
-    }
-
     pub fn suspend(&mut self) {
-        self.delete = None;
         self.drag = None;
         self.draft = None;
         self.pen = None;
         self.pen_start = None;
     }
 
+    /// Starts a freehand outline. `append_hole` adds the new contour to the
+    /// selected shape instead of creating a new mask or surface.
+    pub fn start_pen(&mut self, append_hole: bool) {
+        self.suspend();
+        self.pen = Some(Vec::new());
+        self.append_hole = append_hole;
+        self.edit_nodes = false;
+        self.error = None;
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected = None;
+        self.nodes.clear();
+        self.draft = None;
+        self.selection_event = None;
+    }
+
+    fn finish_pen(&mut self, shapes: &[ProjectionShape]) -> Option<ShapeEdit> {
+        let pen = self.pen.clone()?;
+        if pen.len() < 3 {
+            self.error = Some(tr("A closed outline needs at least three nodes.").into());
+            return None;
+        }
+        let updated = if self.append_hole {
+            let mut shape = self.selected(shapes)?.clone();
+            shape.outline.contours.push(pen);
+            shape
+        } else {
+            self.new_shape(
+                Outline {
+                    contours: vec![pen],
+                },
+                if self.output.is_some() {
+                    tr("Custom mask")
+                } else {
+                    tr("Custom surface")
+                },
+                shapes,
+            )
+        };
+        let result = self.save(updated);
+        if result.is_some() {
+            self.suspend();
+            self.edit_nodes = true;
+            self.nodes.clear();
+        }
+        result
+    }
+
     fn select(&mut self, id: String) {
         if self.selected.as_ref() != Some(&id) {
             self.nodes.clear();
             self.draft = None;
-            self.delete = None;
             self.error = None;
             self.selected = Some(id);
         }
@@ -125,17 +210,14 @@ impl ShapeEditor {
         name: &str,
         existing: &[ProjectionShape],
     ) -> ProjectionShape {
-        let name = std::iter::once(name.to_owned())
-            .chain((2..).map(|index| format!("{name} {index}")))
-            .find(|candidate| existing.iter().all(|shape| shape.name != *candidate))
-            .expect("finite shapes always allow a new name");
         ProjectionShape {
             id: uuid::Uuid::new_v4().to_string(),
-            name,
+            name: unique_shape_name(name, existing),
             outline,
             feather: 0,
             locked: false,
             keep_inside: false,
+            visible: true,
         }
     }
 
@@ -143,64 +225,15 @@ impl ShapeEditor {
         &mut self,
         ui: &mut egui::Ui,
         shapes: &[ProjectionShape],
-        extent: [i32; 2],
-        users: impl Fn(&str) -> usize,
         editable: bool,
     ) -> Option<ShapeEdit> {
         if self.selected(shapes).is_none() && self.drag.is_none() {
             self.nodes.clear();
             self.selected = None;
-            self.delete = None;
         }
-        let mut result = None;
         ui.add_enabled_ui(editable, |ui| {
             if self.output.is_none() {
                 ui.label(theme::title(tr("Projection surfaces")));
-            }
-            ui.menu_button(tr("Add shape"), |ui| {
-                for preset in Preset::ALL {
-                    if ui.button(preset.label()).clicked() {
-                        self.suspend();
-                        let outline =
-                            preset.outline(extent.map(|v| v / 5), extent.map(|v| v * 3 / 5));
-                        result = self.save(self.new_shape(outline, preset.label(), shapes));
-                        ui.close();
-                    }
-                }
-                if ui.button(tr("Pen")).clicked() {
-                    self.pen = Some(Vec::new());
-                    self.append_hole = false;
-                    ui.close();
-                }
-            });
-            if self.pen.is_some() {
-                ui.weak(tr(
-                    "Click for corners, drag for curves, click the start to close.",
-                ));
-            }
-            if !shapes.is_empty() {
-                ui.menu_button(
-                    self.selected(shapes)
-                        .map_or(tr("Shape"), |s| s.name.as_str()),
-                    |ui| {
-                        for shape in shapes {
-                            if ui
-                                .add(
-                                    egui::Button::selectable(
-                                        self.selected.as_ref() == Some(&shape.id),
-                                        &shape.name,
-                                    )
-                                    .truncate(),
-                                )
-                                .clicked()
-                            {
-                                self.suspend();
-                                self.select(shape.id.clone());
-                                ui.close();
-                            }
-                        }
-                    },
-                );
             }
             if let Some(shape) = self.selected(shapes) {
                 self.nodes.retain(|&(path, index)| {
@@ -210,95 +243,14 @@ impl ShapeEditor {
                         .get(path)
                         .is_some_and(|nodes| index < nodes.len())
                 });
-                let mut changed = self
-                    .draft
-                    .as_ref()
-                    .filter(|draft| self.drag.is_none() && draft.id == shape.id)
-                    .unwrap_or(shape)
-                    .clone();
                 ui.selectable_value(&mut self.edit_nodes, false, tr("Shape"));
                 ui.selectable_value(&mut self.edit_nodes, true, tr("Nodes"));
-                let mut save = false;
-                ui.menu_button(tr("Properties"), |ui| {
-                    let mut name = ui.data_mut(|data| {
-                        data.get_temp::<String>(ui.scope_id())
-                            .unwrap_or_else(|| shape.name.clone())
-                    });
-                    let response = ui.add_enabled(
-                        !shape.locked,
-                        egui::TextEdit::singleline(&mut name)
-                            .desired_width(96.)
-                            .hint_text(tr("Name")),
-                    );
-                    if response.has_focus() {
-                        ui.data_mut(|data| data.insert_temp(ui.scope_id(), name.clone()));
-                    } else if response.lost_focus() {
-                        ui.data_mut(|data| data.remove::<String>(ui.scope_id()));
-                        changed.name = name.trim().into();
-                        save |= changed.name != shape.name;
-                    }
-                    save |= ui.checkbox(&mut changed.locked, tr("Locked")).changed();
-                    ui.add_enabled_ui(!shape.locked, |ui| {
-                        if self.output.is_some() {
-                            save |= ui
-                                .radio_value(&mut changed.keep_inside, false, tr("Hide inside"))
-                                .changed();
-                            save |= ui
-                                .radio_value(&mut changed.keep_inside, true, tr("Keep inside"))
-                                .changed();
-                        }
-                        let feather = ui.add(
-                            egui::DragValue::new(&mut changed.feather)
-                                .range(0..=ProjectionShape::MAX_FEATHER)
-                                .prefix(format!("{} ", tr("Feather")))
-                                .suffix(" px"),
-                        );
-                        if feather.dragged() {
-                            self.draft = Some(changed.clone());
-                        }
-                        save |= feather.drag_stopped() || (feather.changed() && !feather.dragged());
-                        if ui.button(tr("Draw hole")).clicked() {
-                            self.pen = Some(Vec::new());
-                            self.append_hole = true;
-                        }
-                        if ui.button(tr("Delete shape…")).clicked() {
-                            self.delete = Some(shape.id.clone());
-                        }
-                    });
-                });
-                if save {
-                    self.draft = None;
-                    result = self.save(changed);
-                }
-                if self.delete.as_ref() == Some(&shape.id) {
-                    let choice = ConfirmDialog::new(
-                        ("shape-editor-delete", &self.output, &shape.id),
-                        tr("Delete shape"),
-                        message(
-                            "Delete shape? Referenced cues: {count}",
-                            &[("count", &users(&shape.id))],
-                        ),
-                    )
-                    .primary(tr("Delete"))
-                    .danger()
-                    .show(ui.ctx());
-                    if let Some(choice) = choice {
-                        self.delete = None;
-                        if choice == ConfirmAction::Primary {
-                            result = Some(ShapeEdit::Delete {
-                                output: self.output.clone(),
-                                id: shape.id.clone(),
-                            });
-                            self.nodes.clear();
-                        }
-                    }
-                }
             }
             if let Some(error) = &self.error {
                 ui.colored_label(theme::ERROR, error);
             }
         });
-        result
+        None
     }
 
     pub fn paint(&self, painter: &egui::Painter, coords: &Coordinates, shapes: &[ProjectionShape]) {
@@ -357,6 +309,7 @@ impl ShapeEditor {
             }
         }
         if let Some(pen) = &self.pen {
+            let color = theme::WARNING;
             let positions: Vec<_> = pen
                 .iter()
                 .map(|node| coords.to_screen(node.position.map(f64::from)))
@@ -367,11 +320,25 @@ impl ShapeEditor {
                     (0..=24)
                         .map(|step| coords.to_screen(Outline::sample(curve, step as f64 / 24.0)))
                         .collect(),
-                    Stroke::new(1.6, theme::ACCENT),
+                    Stroke::new(2.0, color),
                 ));
             }
-            for point in positions {
-                painter.circle_filled(point, 4.5, theme::ACCENT);
+            for point in &positions {
+                painter.circle_filled(*point, 4.5, color);
+            }
+            if let (Some(first), Some(last)) = (positions.first(), positions.last()) {
+                if positions.len() >= 2 {
+                    painter.line_segment(
+                        [*last, *first],
+                        Stroke::new(1.2, color.gamma_multiply(0.45)),
+                    );
+                }
+                painter.circle_stroke(*first, 8.0, Stroke::new(2.0, color));
+                if let Some(cursor) = painter.ctx().input(|input| input.pointer.hover_pos()) {
+                    painter
+                        .line_segment([*last, cursor], Stroke::new(1.2, color.gamma_multiply(0.6)));
+                    painter.circle_stroke(cursor, 4.0, Stroke::new(1.2, color));
+                }
             }
         }
         if let Some(drag) = &self.drag
@@ -385,5 +352,37 @@ impl ShapeEditor {
                 StrokeKind::Inside,
             );
         }
+    }
+}
+
+fn unique_shape_name(name: &str, existing: &[ProjectionShape]) -> String {
+    std::iter::once(name.to_owned())
+        .chain((2..).map(|index| format!("{name} {index}")))
+        .find(|candidate| existing.iter().all(|shape| shape.name != *candidate))
+        .expect("finite shapes always allow a new name")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finishing_a_pen_closes_the_outline() {
+        let mut editor = ShapeEditor::default();
+        editor.start_pen(false);
+        editor.pen = Some(vec![
+            BezierNode::corner([100, 100]),
+            BezierNode::corner([300, 100]),
+            BezierNode::corner([200, 300]),
+        ]);
+
+        let Some(ShapeEdit::Save { shape, .. }) = editor.finish_pen(&[]) else {
+            panic!("finishing a three-point pen should save a closed outline");
+        };
+
+        assert_eq!(shape.outline.contours.len(), 1);
+        assert_eq!(shape.outline.contours[0].len(), 3);
+        assert!(shape.outline.validate());
+        assert!(editor.pen.is_none());
     }
 }

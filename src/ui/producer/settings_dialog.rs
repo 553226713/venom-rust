@@ -21,13 +21,6 @@ pub struct SettingsDialog {
 }
 
 impl SettingsDialog {
-    pub fn stage_canvas() -> Self {
-        Self {
-            category: SettingsCategory::StageCanvas,
-            ..Self::default()
-        }
-    }
-
     pub fn show(&mut self, ctx: &egui::Context, document: Option<&mut Document>) -> bool {
         let available = ctx.content_rect().size();
         let width = (available.x - 80.0).clamp(380.0, 704.0);

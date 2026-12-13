@@ -5,13 +5,14 @@ pub(super) enum Tool {
     Lens(String),
     Geometry(String),
     Masks(String),
+    PlaceProjector(String),
     Placement,
     Surfaces,
 }
 impl Tool {
     pub fn output(&self) -> Option<&str> {
         match self {
-            Self::Lens(s) | Self::Geometry(s) | Self::Masks(s) => Some(s),
+            Self::Lens(s) | Self::Geometry(s) | Self::Masks(s) | Self::PlaceProjector(s) => Some(s),
             _ => None,
         }
     }

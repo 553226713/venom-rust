@@ -2,9 +2,8 @@ use eframe::egui::{self, Ui};
 use venom::{
     localization::{message, tr},
     model::{
-        BlackLevel, BlendEdge, CalibrationError, ColorCorrection, EdgeBlend, MeshInterpolation,
-        MeshWarp, OutputRotation, OutputTestPattern, Project, ScreenCalibration, ScreenWarpMode,
-        StageOutput,
+        BlackLevel, BlendEdge, CalibrationError, ColorCorrection, EdgeBlend, OutputRotation,
+        OutputTestPattern, Project, ScreenCalibration, StageOutput,
     },
     producer::ScreenEdit,
 };
@@ -19,17 +18,16 @@ use crate::{
     stage_view, theme,
 };
 
-use super::output_mesh::MeshGridEditor;
+use super::output_geometry::GeometryEditor;
 
 #[derive(Default)]
 pub struct OutputEditor {
     identity: Option<String>,
     confirm_delete: bool,
-    mesh: MeshGridEditor,
     presets: super::output_presets::PresetEditor,
     color_match: super::output_color::ColorEditor,
     blend: super::output_blend::BlendEditor,
-    clipboard: Option<ScreenCalibration>,
+    geometry: GeometryEditor,
     geometry_error: Option<CalibrationError>,
 }
 
@@ -81,7 +79,7 @@ impl PropertyEditor for OutputEditor {
         if self.identity.as_deref() != Some(current.id.as_str()) {
             self.identity = Some(current.id.clone());
             self.confirm_delete = false;
-            self.mesh.reset();
+            self.geometry.reset();
             self.color_match = Default::default();
             self.blend = Default::default();
             self.geometry_error = None;
@@ -183,160 +181,15 @@ impl PropertyEditor for OutputEditor {
         }
         section::gap(ui);
 
-        let header = section::header(ui, "output-geometry", tr("GEOMETRY"), true, None);
-        if header.open {
-            let mut mode = edited
-                .calibration
-                .as_ref()
-                .map(|calibration| calibration.mode);
-            let previous = mode;
-            ui.add_enabled_ui(ctx.can_edit, |ui| {
-                field::segmented(
-                    ui,
-                    &mut mode,
-                    &[
-                        (None, tr("Off")),
-                        (Some(ScreenWarpMode::Corners), tr("Corners")),
-                        (Some(ScreenWarpMode::Mesh), tr("Mesh")),
-                    ],
-                );
-            });
-            if mode != previous {
-                edited.calibration = match mode {
-                    None => None,
-                    Some(next_mode) => Some(match edited.calibration.take() {
-                        Some(calibration) => calibration.with_mode(next_mode),
-                        None => match next_mode {
-                            ScreenWarpMode::Corners => ScreenCalibration::identity(),
-                            ScreenWarpMode::Mesh => {
-                                ScreenCalibration::from_mesh(MeshWarp::identity(3, 3))
-                            }
-                        },
-                    }),
-                };
-                changed = true;
-            }
-
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(
-                        edited.calibration.is_some(),
-                        egui::Button::new(tr("Copy calibration")),
-                    )
-                    .clicked()
-                {
-                    self.clipboard = edited.calibration.clone().map(|mut cal| {
-                        if cal.mode == ScreenWarpMode::Corners {
-                            cal.mesh = None;
-                        }
-                        cal
-                    });
-                }
-                if ui
-                    .add_enabled(
-                        ctx.can_edit && self.clipboard.is_some(),
-                        egui::Button::new(tr("Paste calibration")),
-                    )
-                    .clicked()
-                {
-                    edited.calibration = self.clipboard.clone();
-                    changed = true;
-                }
-                if let Some(cal) = &self.clipboard {
-                    ui.label(theme::muted(match cal.mode {
-                        ScreenWarpMode::Corners => tr("Corners"),
-                        ScreenWarpMode::Mesh => tr("Mesh"),
-                    }));
-                }
-            });
-            if edited.calibration.is_some() {
-                ui.horizontal(|ui| {
-                    let label =
-                        edited
-                            .calibration
-                            .as_ref()
-                            .map_or(tr("Off"), |cal| match cal.mode {
-                                ScreenWarpMode::Corners => tr("Four-corner warp"),
-                                ScreenWarpMode::Mesh => tr("Mesh warp"),
-                            });
-                    ui.label(theme::muted(label));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled(ctx.can_edit, egui::Button::new(tr("Reset")))
-                            .clicked()
-                            && let Some(calibration) = edited.calibration.as_mut()
-                        {
-                            *calibration = match calibration.mode {
-                                ScreenWarpMode::Corners => ScreenCalibration::identity(),
-                                ScreenWarpMode::Mesh => {
-                                    let (rows, cols, interpolation) = calibration
-                                        .mesh
-                                        .as_ref()
-                                        .map_or((3, 3, MeshInterpolation::Bilinear), |mesh| {
-                                            (mesh.rows, mesh.cols, mesh.interpolation)
-                                        });
-                                    ScreenCalibration::from_mesh(
-                                        MeshWarp::identity(rows, cols)
-                                            .with_interpolation(interpolation),
-                                    )
-                                }
-                            };
-                            changed = true;
-                        }
-                    });
-                });
-            }
-
-            if let Some(calibration) = edited.calibration.as_mut() {
-                match calibration.mode {
-                    ScreenWarpMode::Corners => {
-                        ui.label(theme::muted(tr("Normalized output coordinates (0–1)")));
-                        ui.add_enabled_ui(ctx.can_edit, |ui| {
-                            for (index, label) in ["TL", "TR", "BR", "BL"].into_iter().enumerate() {
-                                let point = &mut calibration.corners[index];
-                                let mut label = theme::mono(label);
-                                if selection.point()
-                                    == Some(crate::calibration_handle::CalibrationHandle::Corner(
-                                        index,
-                                    ))
-                                {
-                                    label = label.color(theme::WARNING);
-                                }
-                                let before = (point.x, point.y);
-                                ui.horizontal(|ui| {
-                                    ui.add_sized([22.0, 24.0], egui::Label::new(label));
-                                    field::pair_f32(ui, "X", &mut point.x, "Y", &mut point.y);
-                                });
-                                changed |= before != (point.x, point.y);
-                            }
-                        });
-                    }
-                    ScreenWarpMode::Mesh => {
-                        changed |= self.mesh.draw(
-                            ui,
-                            calibration,
-                            ctx.can_edit,
-                            &edited.id,
-                            selection.point(),
-                        );
-                    }
-                }
-                if calibration.mode == ScreenWarpMode::Mesh {
-                    calibration.sync_corners_from_mesh();
-                }
-                if let Err(error) = calibration.validate_geometry() {
-                    ui.colored_label(theme::ERROR, tr(error.message()));
-                } else if let Some(error) = self.geometry_error {
-                    ui.colored_label(theme::ERROR, tr(error.message()));
-                } else if calibration.is_identity() {
-                    ui.label(theme::muted(tr("Enabled with no distortion")));
-                }
-            } else {
-                ui.label(theme::muted(tr(
-                    "Direct crop keeps the output unchanged. Choose Corners or Mesh to calibrate geometry.",
-                )));
-            }
-        }
+        changed |= self.geometry.draw(
+            ui,
+            &mut edited.calibration,
+            ctx.can_edit,
+            &edited.id,
+            selection.point(),
+            &mut self.geometry_error,
+            actions,
+        );
         section::gap(ui);
 
         let header = section::header(

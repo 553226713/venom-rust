@@ -245,7 +245,7 @@ impl PropertyEditor for MultiEditor {
                 });
             }
         } else {
-            let mut counts = [0usize; 7];
+            let mut counts = [0usize; 8];
             for item in items {
                 let index = match item {
                     SelectionTarget::Cue(_) => 0,
@@ -255,6 +255,7 @@ impl PropertyEditor for MultiEditor {
                     SelectionTarget::Asset(_) => 4,
                     SelectionTarget::Marker(_) => 5,
                     SelectionTarget::Section(_) => 6,
+                    SelectionTarget::Mask { .. } => 7,
                     _ => continue,
                 };
                 counts[index] += 1;
@@ -267,6 +268,7 @@ impl PropertyEditor for MultiEditor {
                 tr("Media"),
                 tr("Markers"),
                 tr("Sections"),
+                tr("Masks"),
             ];
             let header = section::header(ui, "multi-mixed", tr("SELECTION"), true, None);
             if header.open {

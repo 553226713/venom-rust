@@ -39,7 +39,10 @@ impl ProducerApp {
     }
 
     pub(super) fn select(&mut self, target: SelectionTarget, origin: SelectionOrigin) {
-        if !matches!(target, SelectionTarget::Surface(_)) {
+        if !matches!(
+            target,
+            SelectionTarget::Surface(_) | SelectionTarget::Mask { .. }
+        ) {
             self.stage.clear_surface_nodes();
         }
         match &target {
@@ -88,6 +91,10 @@ impl ProducerApp {
             InspectorAction::Preset(edit) => self.edit_preset(edit),
             InspectorAction::Edit(edit) => self.apply_inspector_edit(ctx, edit),
             InspectorAction::Select(target) => self.select(target, SelectionOrigin::Inspector),
+            InspectorAction::SelectPoint { output, handle } => {
+                self.selection.set_point(Some(handle));
+                self.stage.select_point(&output, handle);
+            }
             InspectorAction::Media(action) => self.media_action(action, ctx),
             InspectorAction::Timeline(command) => self.run_timeline_command(ctx, command),
             InspectorAction::SetOutputTarget { id, target } => {
@@ -119,12 +126,15 @@ impl ProducerApp {
             }
             InspectorEdit::Screen(edit) => self.apply_screen_edit(*edit),
             InspectorEdit::Shape(edit) => {
-                if let Some(document) = &mut self.document {
-                    self.status = Some(
-                        document
-                            .edit_shape(edit)
-                            .map(|()| tr("Shape updated").into()),
-                    );
+                let result = self
+                    .document
+                    .as_mut()
+                    .map(|document| document.edit_shape(edit));
+                if let Some(document) = &self.document {
+                    self.selection.reconcile(document.project());
+                }
+                if let Some(result) = result {
+                    self.status = Some(result.map(|()| tr("Shape updated").into()));
                 }
             }
             InspectorEdit::Section(edit) => {
@@ -179,6 +189,7 @@ impl ProducerApp {
             });
         }
     }
+
     pub(super) fn edit_preset(&mut self, edit: venom::producer::PresetEdit) {
         use venom::producer::PresetEdit;
         if self.job.is_some() || self.media_import.is_some() {

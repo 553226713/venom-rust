@@ -32,6 +32,8 @@ pub struct StageOutput {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default = "crate::model::default_true")]
+    pub visible: bool,
     pub x: u32,
     pub y: u32,
     pub width: NonZeroU32,
